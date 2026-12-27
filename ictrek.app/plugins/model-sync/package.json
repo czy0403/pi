@@ -10,7 +10,7 @@
 		"@earendil-works/pi-roam": "1.12.0"
 	},
 	"name": "ictrek-model-sync",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Preview and sync a local Magpie catalog into an existing compatible endpoint.",
 	"private": true,
 	"type": "module",

@@ -44,12 +44,24 @@ export function merge(
 				const next = { ...current };
 				const baseline = { ...before.model };
 				const changes = [];
-				for (const field of ["name", "input", "contextWindow", "maxTokens", "reasoning"] as const) {
+				for (const field of [
+					"name",
+					"input",
+					"contextWindow",
+					"maxTokens",
+					"reasoning",
+					"thinkingLevelMap",
+				] as const) {
 					if (!isDeepStrictEqual(current[field], before.model[field])) manual.add(field);
+					if (field === "thinkingLevelMap" && manual.has("reasoning")) continue;
 					if (field === "name" && fallbackName) continue;
 					if (manual.has(field) || model[field] === undefined || isDeepStrictEqual(current[field], model[field]))
 						continue;
-					changes.push(`${field} (${before.model[field] ?? "default"} → ${model[field]})`);
+					changes.push(
+						field === "thinkingLevelMap"
+							? `levels (${shownLevels(before.model)} → ${shownLevels(model)})`
+							: `${field} (${before.model[field] ?? "default"} → ${model[field]})`,
+					);
 					Object.assign(next, { [field]: model[field] });
 					Object.assign(baseline, { [field]: model[field] });
 				}
@@ -97,6 +109,14 @@ export function merge(
 	return { rows, models, managed, changed: !isDeepStrictEqual(models, config.models) };
 }
 
+function shownLevels(m: Definition) {
+	return m.thinkingLevelMap
+		? Object.keys(m.thinkingLevelMap)
+				.filter((key) => m.thinkingLevelMap?.[key])
+				.join("/")
+		: "default";
+}
+
 function describe(m: Definition) {
 	return [
 		m.name,
@@ -104,6 +124,7 @@ function describe(m: Definition) {
 		`context ${m.contextWindow ?? "default"}`,
 		`output ${m.maxTokens ?? "default"}`,
 		`reasoning ${m.reasoning ?? "default"}`,
+		`levels ${shownLevels(m)}`,
 	].join(" · ");
 }
 

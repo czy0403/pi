@@ -60,3 +60,9 @@ fork 起点 f6641c6e84，包含 1059cc1a5c。开始时工作树干净，验证�
 2026-12-27 18:36 CST，用户授权一次最小推理。在 Coding 新建无项目会话，搜索完整 ID，检查原生选项的 data-providers-model 和 aria-selected，确认选择新增的 `workbuddy-ai/deepseek-v4.1-flash`。发送一次 `Reply only: OK. No tools.`，收到一条原生回答 `OK`。回答后再次打开选择器，7 个 ID 中仅该 ID 选中，原手动项 `auto/deepseek-v4.1-flash` 未选中。
 
 全程未重新登录提供商、读取密钥或修改连接。原端点仍为 stored、signedIn，7 个模型、0 个覆盖、0 个提供商头。全局 Session defaults 仍显示 Choose a model。保留测试会话。此次验证通过原登录和原生推理链路成功调用了该新增模型，未比对密钥内容、网关侧凭据标识或测试其他模型。
+
+### 重建端点后的推理档位补验
+
+2026-12-27 18:52 CST，用户重建端点后已选 3 个模型。热加载 ictrek.model-sync 0.2.0，保留原勾选与 6 小时计划。预览仅有 3 条 levels 差异。执行一次 Sync now，返回 Updated、3 listed、verified，登录仍为 stored、signedIn。再次只读预览，3 项均为 Unchanged。未勾选的 4 条 Workbuddy 路由只核对目录，4 条 Responses 路由仍跳过。
+
+在隔离 Chrome 的 Coding 新会话输入页按完整模型 ID 核对原生选中项，逐一展开 Thinking level。auto/deepseek-v4.1-flash 显示 off、low、high、max，选中 max 后按钮同步显示 max，随后恢复 high。auto/hy4.1-flash 只有 high。group/kimi-flash 显示 low、medium、high、xhigh、max。未发送消息或验证网关实际执行的推理强度。隔离 Docker 运行目录、合并及 SQLite 旧表升级测试共 10 项通过。

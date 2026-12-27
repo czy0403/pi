@@ -78,6 +78,7 @@ export type Definition = {
 	name: string;
 	input: string[];
 	reasoning?: boolean;
+	thinkingLevelMap?: Record<string, string | null>;
 	contextWindow?: number;
 	maxTokens?: number;
 };
@@ -137,6 +138,9 @@ function convert(id: string, row: Record<string, unknown>): Candidate {
 	if (positive(window)) model.contextWindow = window;
 	if (positive(output)) model.maxTokens = output;
 	if (typeof row.reasoning === "boolean") model.reasoning = row.reasoning;
+	const levels = model.reasoning ? thinkingLevels(row) : undefined;
+	if (levels) model.thinkingLevelMap = levels;
+	const warning = model.reasoning && !levels ? " · no reliable effort list" : "";
 	const route = /^(auto|group)\//.test(id) ? "Dynamic route · " : "";
 	const tool =
 		row.tool_call === false && tools
@@ -150,6 +154,32 @@ function convert(id: string, row: Record<string, unknown>): Candidate {
 		id,
 		model,
 		fallbackName: !clean(row.display_name) && !clean(row.magpie_label),
-		hint: `${route}Tools ${tool} · pricing unverified`,
+		hint: `${route}Tools ${tool} · pricing unverified${warning}`,
 	};
+}
+
+// Pi defaults omitted keys through high to enabled. Every unsupported level needs an explicit null.
+const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function thinkingLevels(row: Record<string, unknown>) {
+	let declared: Set<string> | undefined;
+	for (const field of ["reasoning_levels", "supported_reasoning_levels"]) {
+		const list = row[field];
+		if (list === undefined) continue;
+		if (!Array.isArray(list) || !list.length) return;
+		const efforts = new Set<string>();
+		for (const item of list) {
+			const effort = field === "supported_reasoning_levels" && record(item) ? item.effort : item;
+			if (!clean(effort)) return;
+			efforts.add(effort);
+		}
+		if (declared && !isDeepStrictEqual(declared, efforts)) return;
+		declared = efforts;
+	}
+	if (!declared) return;
+	const map: Record<string, string | null> = {};
+	for (const level of levels) {
+		const effort = level === "off" && declared.has("none") ? "none" : level;
+		map[level] = declared.has(effort) ? effort : null;
+	}
+	return Object.values(map).some(Boolean) ? map : undefined;
 }

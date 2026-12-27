@@ -90,3 +90,60 @@ test("only selected models are added and absence cannot erase metadata", () => {
 	const changed = parseCatalog({ ...list, data: [{ ...row, reasoning: false }] });
 	assert.equal(merge({ ...config, models: [override] }, changed, next).changed, false);
 });
+
+function efforts(levels: string[]) {
+	return parseCatalog({
+		...list,
+		data: [
+			{
+				...row,
+				reasoning_levels: levels,
+				supported_reasoning_levels: levels.toReversed().map((effort) => ({ effort })),
+			},
+		],
+	});
+}
+test("maps each declared effort and explicitly hides Pi defaults", () => {
+	for (const allowed of [["none", "low", "high", "max"], ["high"], ["low", "medium", "high", "xhigh", "max"]]) {
+		const map = efforts(allowed)[0].model?.thinkingLevelMap;
+		assert.ok(map);
+		assert.deepEqual(Object.keys(map), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		assert.deepEqual(Object.values(map).filter(Boolean), allowed);
+		assert.equal(map.off, allowed.includes("none") ? "none" : null);
+	}
+});
+test("unknown, conflicting and absent declarations never erase the last map", () => {
+	const first = merge(config, efforts(["high"]), plan);
+	for (const patch of [
+		{},
+		{ reasoning_levels: [] },
+		{ reasoning_levels: ["ultra"] },
+		{ reasoning_levels: ["high"], supported_reasoning_levels: [{ effort: "max" }] },
+	]) {
+		const sparse = parseCatalog({ ...list, data: [{ ...row, ...patch }] });
+		assert.equal(
+			merge({ ...config, models: first.models }, sparse, { ...plan, managed: first.managed }).changed,
+			false,
+		);
+	}
+});
+test("backfills only managed models and preserves manual maps on later syncs", () => {
+	const first = merge(config, items, plan);
+	const next = { ...plan, managed: first.managed };
+	const current = { ...config, models: first.models };
+	const added = merge(current, efforts(["high"]), next);
+	assert.ok(added.changed);
+	assert.equal(
+		merge({ ...config, models: added.models }, efforts(["high"]), { ...plan, managed: added.managed }).changed,
+		false,
+	);
+	assert.ok(
+		merge({ ...config, models: added.models }, efforts(["low", "max"]), { ...plan, managed: added.managed }).changed,
+	);
+	const custom = { ...config, models: [{ ...first.models[1], thinkingLevelMap: { high: "custom" } }] };
+	for (const managed of [first.managed, added.managed]) {
+		const result = merge(custom, efforts(["low", "max"]), { ...plan, managed });
+		assert.equal(result.changed, false);
+		assert.deepEqual(result.managed[0].manual, ["thinkingLevelMap"]);
+	}
+});
