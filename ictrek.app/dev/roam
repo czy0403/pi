@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+case "$1" in
+  server|apply)
+    # Stage as the runtime user. Host UIDs differ on Linux and Colima.
+    dir="$HOME/.config/pi/server/dev/plugins"
+    mkdir -p "$dir"
+    temp=$(mktemp -d "$HOME/.config/pi/stage.XXXXXX")
+    cp -R /mnt/plugin/. "$temp/"
+    chmod -R go-w "$temp"
+    rm -rf "$dir/local-dev"
+    mv "$temp" "$dir/local-dev"
+    ;;
+esac
+if [ "$1" = server ]; then
+  echo "Starting Pi Roam dev on container loopback port 43127"
+  node /opt/pi/forward.mjs &
+  # Foreground mode prints a one-time owner link on stdout.
+  exec >/dev/null
+fi
+exec node --conditions=source --disable-warning=ExperimentalWarning /opt/pi/apps/roam/src/bin.ts "$@" --pi dev

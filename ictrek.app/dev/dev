@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+compose() { docker compose -f compose.yaml "$@"; }
+case "${1:-}" in
+  start|update)
+    if [ ! -e plugin ]; then cp -R ../../apps/roam/examples/hello plugin; fi
+    if [ "$1" = update ]; then
+      compose up -d --build --force-recreate --wait
+    else
+      compose up -d --build --wait
+    fi ;;
+  stop) compose down ;;
+  logs) compose logs --tail=100 -f roam ;;
+  apply) compose exec -T roam roam apply ;;
+  status) compose exec -T roam roam status ;;
+  login)
+    link=$(compose exec -T roam roam login --link | awk '/^Open http:/ {print $2}')
+    case "$link" in
+      http://127.0.0.1:43127/*|http://localhost:43127/*) ;;
+      *) echo 'No local login link' >&2; exit 1 ;;
+    esac
+    case "$(uname -s)" in
+      Darwin) open "$link" ;;
+      *) xdg-open "$link" ;;
+    esac ;;
+  *) echo "Usage: $0 start|stop|update|logs|status|login|apply" >&2; exit 2 ;;
+esac

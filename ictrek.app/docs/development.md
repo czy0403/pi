@@ -17,6 +17,45 @@ Vi Roam 的非 VOS 功能允许在 Mac 通过 Docker 构建开发镜像、运行
 
 两端共用开发 Dockerfile、Compose 配置和脚本，优先使用原生架构，确有挂载或架构差异时才增加覆盖配置。默认只启动一个从 fork 构建的 Pi Roam 实例，使用上游原生登录和独立测试数据。支持挂载开发插件，优先用 pi-roam apply 验证插件改动。无需为页面调试启动整套 Gateway。
 
+### 启动与登录
+
+使用 Docker Engine、BuildKit 和 Compose v2.20.2 以上版本。Mac 先启动 Colima，Linux 使用本机 Docker。首次构建需要联网下载基础镜像、npm 和 Cargo 依赖。从 VAI 根目录进入 fork 的开发目录。
+
+```sh
+cd apps/pi/ictrek.app/dev
+./dev start
+./dev status
+./dev login
+```
+
+登录命令向运行中的 Pi Roam 申请仅一次有效、10 分钟过期的原生所有者链接，交给 Mac 的 open 或 Linux 的 xdg-open。只在自己的图形桌面执行，不开 shell 跟踪，不复制或分享链接。登录后用同一浏览器打开 [Coding](http://127.0.0.1:43127/?app=pi.coding.app)，可跳过首页的模型选择。新浏览器或退出后重新执行登录命令。
+
+当前验收卷中展开 Project，点 P0-A，使用 Add a view 打开 Terminals 或 Files。新卷用 More to make → New project… → Choose，输入 /home/node/work，选 Use，再点 Make。上游首条消息需要模型，未配置时不能用输入框创建会话。无模型的验收方式见[验证记录](p0-a-validation.md)。
+
+### 服务健康但看不到工作台
+
+- 看到 Signed out 时，执行 ./dev login。健康检查只确认服务可达。自动化验收的登录状态留在隔离浏览器中，日常浏览器需要单独登录。
+- 如果登录后看到 Pick a model provider，在打开登录链接的同一浏览器配置中访问上面的 Coding 地址。保持使用 127.0.0.1，不要切换到 localhost、隐私窗口或其他浏览器。
+- 看到空白消息框时，展开侧栏的 Project 并选择 P0-A。P0-A 使用上游 Pi Roam 原生界面，未接入 VOS。多标签回归使用的临时入口已在验收后移除。
+
+### 日常命令
+
+```sh
+./dev logs     # 跟踪容器启动信息和标准错误，Ctrl-C 退出
+./dev apply    # 同步并热更新开发插件
+./dev update   # 按当前本地源码重建镜像，强制换容器并保留卷
+./dev stop     # 删除容器和网络，保留卷
+./dev start    # 构建并启动，等待健康检查
+```
+
+首次启动复制上游 examples/hello 到本目录下被 Git 忽略的 plugin/。它作为只读源挂载，启动和 apply 时由容器内 node 用户复制到实例插件目录的 local-dev 子目录，覆盖该子目录。只在宿主机 plugin/ 中编辑，勿放密钥或不可信代码。以项目菜单 New… → Counter Hello 打开计数器。修改 plugin/messages.ts 中英文按钮的 +1 文案，执行 apply，检查原页面按钮变化和计数保留。恢复文案后再 apply。基础代码变更用 update。示例副本不会随源码更新自动覆盖。
+
+### 数据与网络
+
+Compose 项目 vi-roam-dev 的具名卷 vi-roam-dev_home 保存 /home/node，包括配置、会话和 work。禁止在保留数据时使用 down -v。容器不挂载宿主 Home、工作仓库或 Docker 套接字。使用前台 server，启动时丢弃包含登录链接的标准输出，保留标准错误。重启通过 Compose 操作。终端进程随容器结束。
+
+宿主仅发布 127.0.0.1:43127。Chord 对本地请求同时检查连接地址和 Host，容器内的 forward.mjs 从 43128 原样转发 TCP 到 127.0.0.1:43127，兼容 WebSocket。保持默认独立网络，不接入其他容器，不对外转发。遇到端口冲突先检查本机监听者，仅改宿主端口会使原生链接和 Host 校验失配。
+
 ## P0-B 平台联调
 
 不搭建 Mock VOS，不为联调模拟模型服务。依赖平台的改动直接通过 VOS 安装或正常升级验证，保留配置和数据。真实服务不可用时标记未验证。正式构建、候选包和跨架构验收沿用远程主机工作流。

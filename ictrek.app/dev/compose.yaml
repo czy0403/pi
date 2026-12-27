@@ -1,0 +1,21 @@
+name: vi-roam-dev
+services:
+  roam:
+    image: vi-roam:dev
+    build:
+      context: ../..
+      dockerfile: ictrek.app/dev/Dockerfile
+    init: true
+    ports:
+      - "127.0.0.1:43127:43128"
+    volumes:
+      - home:/home/node
+      - ./plugin:/mnt/plugin:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Host: 127.0.0.1:43127", "http://127.0.0.1:43128/"]
+      interval: 15s
+      start_interval: 2s
+      start_period: 90s
+      timeout: 5s
+volumes:
+  home:
