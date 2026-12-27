@@ -1,6 +1,13 @@
 # Vi Roam 架构设计
 
-本文描述设计目标。P0 尚未执行，网络可行性与平台权限仍待实机确认。参见[术语表](GLOSSARY.md)、[阶段计划](delivery.md)和[验收用例](testing.md)。
+本文描述设计目标。参见[术语表](GLOSSARY.md)、[阶段计划](delivery.md)和[验收用例](testing.md)。
+
+## P0 的两种运行环境
+
+- **P0-A 独立 Docker**。浏览器通过本机回环地址访问单个 Pi Roam 容器，使用上游原生登录、独立数据卷和开发工作目录。无需 Gateway、VOS 或 V-Scheduler。先在 Mac 的 Colima 上验证，保留独立 Linux 开发机复用同一 Compose 配置的能力。
+- **P0-B 真实 VOS**。恢复设备访问后，安装最小候选包，接入 Gateway、平台认证和个人子项目。验证下文的访问与隔离设计。独立容器通过验收仅说明 P0-A 可行。
+
+两阶段的交付条件见 [P0 交接](p0-handoff.md)。
 
 ## 从打开工作台到完成编程任务
 
