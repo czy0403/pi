@@ -1,0 +1,24 @@
+# Vi Roam 架构设计
+
+本文描述设计目标。P0 尚未执行，网络可行性与平台权限仍待实机确认。参见[术语表](GLOSSARY.md)、[阶段计划](delivery.md)和[验收用例](testing.md)。
+
+## 从打开工作台到完成编程任务
+
+1. 用户从 VOS 同域入口完成 Fastpath 授权。独立窗口使用标准 OIDC 授权码流程和 PKCE。Gateway 验证身份，以稳定用户标识查找实例，首次访问按需创建 VOS 子项目。
+2. Go Gateway 在 SQLite 中记录绑定、版本和资源限制，向 VOS 查询实际状态。Pi Roam 登录插件建立个人会话。工作台与平台分源，平台凭据不得交给工作台或用户插件。
+3. 用户选择个人工作目录，在原生界面发起任务。V-Scheduler 插件按个人权限同步对话模型，用户确认模型选择。实例直接调用模型，Gateway 不持久化模型 Key。也支持上游自带的独立提供商。
+4. 用户退出后断开页面连接，后台继续执行。再次登录可回到原实例。账号禁用时停止实例并保留数据。
+
+## 访问与存储边界
+
+- [浏览器隔离](adr/0006-isolate-roam-web.md)与[远程访问](adr/0012-remote-access.md)必须同时成立。局域网试验独立 HTTPS 端口。默认远程入口仅转发 1180，需验证单入口下的隔离机制。路径前缀本身无法隔离同源存储，开发预览也不得与工作台共享可信来源。
+- [个人实例](adr/0003-personal-projects.md)只持久化自己的配置、凭据、会话、插件与文件。外部目录按[授权边界](adr/0005-personal-extensions-and-storage.md)开放。用户进程不得读取平台管理凭据。
+- [共享会话](adr/0014-shared-session-authority.md)按智能体实际能力控制授权。预览分享与协作邀请分别授权。管理员通过单独入口管理资源，遵守[访问规则](adr/0013-access-and-collaboration.md)。
+
+## 维护入口
+
+[开发联调](development.md) · [上游同步](upstream-sync.md) · [发布与升级](release.md) · [架构决策](adr/)
+
+## 个人开发环境
+
+首版镜像提供 Bash、curl、wget、jq、Git、OpenSSH 客户端、Git LFS、ripgrep、fd、find、Node.js、npm、pnpm、Python、pip、uv、GCC、Make 和常用构建工具。Go、Rust、Java 等由用户按需扩展。个人 Home 和工作目录的升级策略见 [ADR-0016](adr/0016-instance-development-environment.md)。
