@@ -61,3 +61,14 @@ Compose 项目 vi-roam-dev 的具名卷 vi-roam-dev_home 保存 /home/node，包
 不搭建 Mock VOS，不为联调模拟模型服务。依赖平台的改动直接通过 VOS 安装或正常升级验证，保留配置和数据。真实服务不可用时标记未验证。正式构建、候选包和跨架构验收沿用远程主机工作流。
 
 自动化测试按依赖选择运行环境。独立功能在 Docker 环境回归，平台流程用 Playwright 访问已安装的应用，覆盖首次授权、账号切换、文件权限、模型调用、重连和跨用户隔离。按[阶段验收计划](delivery.md)记录环境、版本、结果和未覆盖项。
+
+## Magpie 模型同步
+
+在运行中的开发容器旁，从 ictrek.app/dev 执行 `./apply-model-sync`。它只把 [ictrek.model-sync](../plugins/model-sync/README.md) 的运行文件复制到原卷的独立插件目录，检查后热加载。已有示例插件和挂载保持不变。更改插件源码后重新执行。保留卷时无需重复安装。
+
+1. 以机器所有者打开 [Coding](http://127.0.0.1:43127/?app=pi.coding.app)，进入 Settings → Global → Model sync。点 Check endpoints 查看状态。
+2. 核对兼容端点后点 Preview public catalog，仅匿名 GET 原地址下的 /models。预览有效期 5 分钟。按完整 ID 勾选新增或更新项，注意 auto 和 group 路由可能切换实际后端。同名模型在原生选择器中可能难以区分，可先在同步预览中核对 ID。
+3. 仅在确认通过普通表单配置、没有隐藏 JSON 扩展时勾选确认。需要后台更新时勾选 Automatically update selected IDs every 6 hours，然后点 Apply selected。每次提交都会替换本插件的选择和周期设置。服务端先执行一次。关闭页面后计划继续。
+4. 再点 Check endpoints 核对结果和 UTC 时间。在 Session defaults → Model 查看列表，无需选择。Sync now 提前执行，Pause 暂停，重新预览并确认可恢复。Unbind 清除跟踪记录，保留所有原生模型和登录。需要移除已导入项时在原生设置中逐项处理。
+
+本版仅支持 [设计补记](compatible-model-sync.md#9-p0-a-实施补记2026-12-27) 中的本机公开目录。解析地址或配置版本变化、登录失效、目录需要凭据时先核查，不自动换地址或使用推理密钥。原生选择器可搜索 ID，但使用模糊匹配，workbuddy 和 workbuddy-ai 的同名项可能同时出现。无法区分时不要凭顺序选择。公开目录不代表个人可用额度或权限。

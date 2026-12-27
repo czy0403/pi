@@ -1,0 +1,8 @@
+{
+	"version": "0.1.0",
+	"name": "ictrek.model-sync",
+	"title": "Model sync",
+	"description": "Preview and sync a local Magpie catalog into an existing compatible endpoint.",
+	"icon": "settings",
+	"requires": ["pi.providers"]
+}

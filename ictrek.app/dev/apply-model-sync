@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+compose() { docker compose -f compose.yaml "$@"; }
+(
+ cd ../plugins/model-sync
+ COPYFILE_DISABLE=1 tar --no-xattrs -cf - ./*.ts ./*.tsx ./*.json README.md
+) | compose exec -T roam sh -ec '
+ dir="$HOME/.config/pi/server/dev/plugins/ictrek.model-sync"
+ test ! -L "$dir"
+ mkdir -p "$dir"
+ test -O "$dir"
+ cd "$dir"
+ tar -xf -
+ node --conditions=source --disable-warning=ExperimentalWarning /opt/pi/apps/roam/src/bin.ts plugin check .
+ exec node --conditions=source --disable-warning=ExperimentalWarning /opt/pi/apps/roam/src/bin.ts apply --pi dev
+'

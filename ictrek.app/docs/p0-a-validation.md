@@ -43,3 +43,20 @@ fork 起点 f6641c6e84，包含 1059cc1a5c。开始时工作树干净，验证�
 ### 自动化补测与边界
 
 使用同一新镜像启动无网络、无开发卷的一次性测试容器，在 /opt/pi/apps/roam 通过上游 npm test 运行 test/things/workspace-changes.test.ts、test/things/removal.test.ts、plugins/html-widgets/test/bridge-message.test.ts 和 plugins/html-widgets/test/frame.test.ts。40 项通过，0 失败。浏览器验证使用实际开发服务。未运行完整测试集，未单独目测 rc-scratch 图标。未调用或模拟模型，未连接 VOS，P0-B 保持未验证。
+
+## Magpie 自动同步
+
+2026-12-27，Mac Colima ARM64，子仓 9d2253400b，开始时已有 architecture.md 修改及未跟踪的 compatible-model-sync.md。开发镜像 41f231fa7bc9，Pi Roam 1.12.0。没有重建、重启、改动上游或锁文件。插件通过独立目录热加载，最终运行文件与本地 SHA-256 一致。
+
+- **只读预览**。隔离 Chrome 通过原生所有者登录。Global 中有一个符合要求的表单端点，http://host.docker.internal:3425/v1、openai-completions、stored、signedIn、1 个手动模型、0 个覆盖、0 个提供商头。Session defaults 显示 Choose a model。匿名 GET 发现 11 个 ID。所有者确认普通表单及动态对话路由。
+- **写入**。原 auto/deepseek-v4.1-flash 整项保留。导入 auto/hy4.1-flash、group/kimi-flash、workbuddy/deepseek-v4.1-flash、workbuddy-ai/hy4.1-flash、workbuddy-ai/deepseek-v4.1-flash、workbuddy-ai/kimi-k3.2-flash。4 个 codex 路由只声明 /v1/responses，跳过。10:28:05 UTC 服务端报告 Updated。写入返回值及原对象读回均通过与预期配置的深比较，登录仍正常。只允许版本和追加的 6 条变化。没有读取或比对密钥。
+- **选择器**。Chrome 中 Session defaults → Model 的原端点列出 7 项，DeepSeek 3 项、Hy 2 项、Kimi 2 项。未点击选择，默认仍为 Choose a model。按 ID 搜索可缩小范围，但 workbuddy/deepseek-v4.1-flash 仍匹配两个同名项。插件预览按完整 ID 显示 1 Manual、6 Unchanged、4 Skipped。原生列表按 ID 校验全部 7 项。
+- **自动与幂等**。10:28:25 UTC 再同步返回 No changes。仅为测试将间隔临时改为 30 秒，10:29:14 同步后计划 10:29:44。离开页面，提前热加载回正式的 6 小时间隔。后台 10:29:45 自动执行并计划 16:29:45。最终代码再点 Sync now 后关闭页面，10:31:05 再次 No changes，下一轮 16:31:05 UTC。没有等待完整 6 小时。调度和目录读取均在服务端。
+- **回归**。npm run check、插件 tsc --customConditions source、Biome 通过。无网络无用户卷容器运行 node --test，6 项通过。plugin check 仅提示连字符在工具名中变为下划线，本插件不提供工具。acme.hello 和 ictrek.model-sync 均 on。原 Project、Counter、P0-A 可见，vi-roam-dev_home 不变，127.0.0.1:43127 返回 200，容器 healthy。
+- **未验证**。未发送推理、未检查密钥内容或网关凭据身份，无法凭目录确定实际可调用范围。未在真实端点制造目录变更、故障、撤权、并发编辑、文件托管或中断，不覆盖整机重启、其他架构或 VOS。字段更新、删除保护、异常目录仅用离线数据测试。
+
+### 同步后原生推理补验
+
+2026-12-27 18:36 CST，用户授权一次最小推理。在 Coding 新建无项目会话，搜索完整 ID，检查原生选项的 data-providers-model 和 aria-selected，确认选择新增的 `workbuddy-ai/deepseek-v4.1-flash`。发送一次 `Reply only: OK. No tools.`，收到一条原生回答 `OK`。回答后再次打开选择器，7 个 ID 中仅该 ID 选中，原手动项 `auto/deepseek-v4.1-flash` 未选中。
+
+全程未重新登录提供商、读取密钥或修改连接。原端点仍为 stored、signedIn，7 个模型、0 个覆盖、0 个提供商头。全局 Session defaults 仍显示 Choose a model。保留测试会话。此次验证通过原登录和原生推理链路成功调用了该新增模型，未比对密钥内容、网关侧凭据标识或测试其他模型。
