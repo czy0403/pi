@@ -1,0 +1,19 @@
+id: com.ictrek.vi-roam
+name: {zh-CN: Vi Roam, en: Vi Roam, zh-TW: Vi Roam}
+description: {zh-CN: 个人编程工作台（内部验证）, en: Personal coding workspace (pilot), zh-TW: 個人程式設計工作台（內部驗證）}
+author: ictrek
+category: [system]
+version: __APP_VERSION__
+arch: [arm64]
+oauth2:
+  client:
+    redirect_uris: ["https://__VOS_HOST__/app/com.ictrek.vi-roam/callback"]
+require-profiles: true
+profiles:
+  - name: arm-cpu
+    title: {zh-CN: ARM64 CPU, en: ARM64 CPU, zh-TW: ARM64 CPU}
+    description: {zh-CN: 单人验证, en: Single user pilot, zh-TW: 單人驗證}
+    caps: {arch: arm64}
+projects:
+  - name: vi-roam-instance
+    title: {zh-CN: 个人工作台, en: Personal workspace, zh-TW: 個人工作台}

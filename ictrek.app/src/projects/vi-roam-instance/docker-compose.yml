@@ -1,0 +1,26 @@
+services:
+  roam:
+    image: ${INSTANCE_ARM_CPU_IMAGE}
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 3g
+    cpus: 2
+    environment:
+      ROAM_HOST: __ROAM_HOST__
+    volumes:
+      - home:/home/node
+      - bridge:/bridge
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:43127/"]
+      interval: 15s
+      start_period: 90s
+      timeout: 5s
+volumes:
+  home: {}
+  bridge:
+    external: true
+    name: ${VOS_PROJECT_COMPOSE_NAME}-bridge

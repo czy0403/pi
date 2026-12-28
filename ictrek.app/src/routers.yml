@@ -1,0 +1,11 @@
+router-type: structured
+routers:
+  - id: workspace
+    kind: page
+    title: {zh-CN: 工作台, en: Workspace, zh-TW: 工作台}
+    icon: lucide:terminal
+    iframe-src: ./app/com.ictrek.vi-roam/
+    order: 218
+    entry-point: true
+    embed: true
+    keep-alive: false

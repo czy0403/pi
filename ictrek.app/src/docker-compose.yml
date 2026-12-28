@@ -1,0 +1,38 @@
+services:
+  gateway:
+    image: ${GATEWAY_ARM_CPU_IMAGE}
+    profiles: [arm-cpu]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      VOS_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}/v1000/oauth2
+      PLATFORM_HOST: __VOS_HOST__
+      ROAM_HOST: __ROAM_HOST__
+      OWNER_DIGEST: __OWNER__
+    ports:
+      - "__LAN_IP__:43129:43129"
+    volumes:
+      - bridge:/bridge:ro
+    networks:
+      vos_default:
+        aliases: [vi-roam-gateway]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=vos_default
+      - traefik.http.routers.vi-roam.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
+      - traefik.http.routers.vi-roam.service=vi-roam
+      - traefik.http.services.vi-roam.loadbalancer.server.port=8080
+      - traefik.http.routers.vi-roam-top.rule=(Path(`/app/com.ictrek.vi-roam`) || Path(`/app/com.ictrek.vi-roam/`)) && HeaderRegexp(`Sec-Fetch-Dest`, `document`)
+      - traefik.http.routers.vi-roam-top.priority=1000
+      - traefik.http.routers.vi-roam-top.service=vi-roam
+      - traefik.http.routers.vi-roam-top.middlewares=vi-roam-redirect
+      - traefik.http.middlewares.vi-roam-redirect.redirectregex.regex=^https?://([^/]+)/.*$$
+      - traefik.http.middlewares.vi-roam-redirect.redirectregex.replacement=https://$${1}/#/app/app-drawer/com.ictrek.vi-roam/workspace
+networks:
+  vos_default:
+    external: true
+volumes:
+  bridge:
+    name: __PROJECT__-bridge

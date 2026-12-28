@@ -1,0 +1,6 @@
+{
+	"name": "ictrek.vos-frame",
+	"version": "0.1.0",
+	"title": "Vi Roam pilot frame",
+	"description": "Allow this instance to be embedded by the configured VOS origin."
+}

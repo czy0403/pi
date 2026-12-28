@@ -1,0 +1,11 @@
+{
+	"name": "ictrek-vos-frame",
+	"private": true,
+	"description": "Allow this instance to be embedded by the configured VOS origin.",
+	"license": "UNLICENSED",
+	"devDependencies": { "@earendil-works/pi-roam": "1.12.0" },
+	"version": "0.1.0",
+	"type": "module",
+	"keywords": ["pi-roam-plugin"],
+	"peerDependencies": { "@earendil-works/pi-roam": "1.12.0" }
+}
