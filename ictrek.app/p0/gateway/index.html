@@ -1,72 +1,172 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Vi Roam · 工作台</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#111719;color:#effbf6;font:16px/1.7 system-ui}
-main{max-width:620px;margin:12vh auto;padding:32px}small,a{color:#8ee3cf}h1{font-size:38px;margin:12px 0}
-p{color:#b1c4c3}button{border:0;border-radius:7px;padding:12px 20px;font:inherit;background:#8ee3cf;color:#0b2521;cursor:pointer}
-a{margin-left:1em}iframe{border:0;width:100%;height:calc(100dvh - 44px);display:block}[hidden]{display:none}
-nav{height:44px;padding:5px 16px;font-size:14px}nav button{float:right;padding:4px 12px}</style>
-<main><small>VI ROAM　/　P0-B</small><h1>个人工作台</h1>
-<p>仅限已绑定的测试账号。工作台使用独立测试域名 __ROAM_HOST__，需配置解析并信任测试证书。实例没有外网连接。</p>
-<button>授权并进入</button><a href="standalone" target="_blank" rel="noopener">独立窗口</a>
-<p role="status"></p></main>
-<nav hidden>Vi Roam　·　单用户测试　·　15 分钟有效<button>退出工作台</button></nav>
-<iframe hidden name="work" title="Pi Roam"></iframe>
-<script>
-const button=document.querySelector('button'), info=document.querySelector('[role=status]'), frame=document.querySelector('iframe');
-const b64=b=>btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
-const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
-const base='/app/com.ictrek.vi-roam/';
-let handle,unsubscribe,expiry;
-const bar=document.querySelector('nav');
-function leave(){
- clearTimeout(expiry);
- unsubscribe?.();
- if(handle)navigator.sendBeacon(base+'leave',new URLSearchParams({handle}));
- handle=undefined;
- frame.src='about:blank';frame.hidden=true;bar.hidden=true;
- document.querySelector('main').hidden=false;
- info.textContent='已退出，请重新授权。';button.disabled=false;
-}
-bar.querySelector('button').onclick=leave;
-window.addEventListener('pagehide',()=>{if(handle)leave()});
-async function openWorkspace(callback){
- button.disabled=true;info.textContent='正在验证 VOS 身份…';
- try{
- let code, verifier=random(),state=random();
- const standalone=window===window.top;
- if(callback){
- const params=new URLSearchParams(location.search);
- history.replaceState(null,'',base+'standalone');
- const saved=JSON.parse(sessionStorage.getItem('vi-roam-pkce'));
- sessionStorage.removeItem('vi-roam-pkce');
- if(!saved || saved.state!==params.get('state') || !params.get('code'))throw Error();
- verifier=saved.verifier;code=params.get('code');
- }else{
- const args={client_id:'com.ictrek.vi-roam',response_type:'code',scope:'openid profile',state,nonce:random(),code_challenge_method:'S256',code_challenge:b64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))))};
- if(standalone){
- sessionStorage.setItem('vi-roam-pkce',JSON.stringify({verifier,state}));
- args.redirect_uri=location.origin+base+'callback';
- location.assign('/v1000/oauth2/authorize?'+new URLSearchParams(args));return;
- }
- const vos=window.vos_platform;
- const sub=(await vos.getState()).user?.sub;
- if(!sub)throw Error();
- const reply=await vos.api.v1000.oauth2.authorize(args);
- if((await vos.getState()).user?.sub!==sub)throw Error();
- unsubscribe=vos.broadcast?.on('user-change',({user})=>{if(user?.sub!==sub)leave()});
- if(reply.state!==state||!reply.code)throw Error();
- code=reply.code;
- }
- const res=await fetch(base+'exchange',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,verifier,standalone})});
- if(!res.ok)throw Error();
- const form=document.createElement('form');form.method='POST';form.action='https://__ROAM_HOST__/_pilot/start';form.target='work';
- const input=document.createElement('input');input.type='hidden';input.name='ticket';const result=await res.json();input.value=result.ticket;handle=result.handle;
- expiry=setTimeout(leave,900000);bar.hidden=false;
- form.append(input);document.body.append(form);frame.hidden=false;document.querySelector('main').hidden=true;form.submit();form.remove();
- }catch{info.textContent='授权未完成。请核对账号或重新授权。';button.disabled=false}
-}
-button.onclick=()=>openWorkspace(false);
-if(location.pathname===base+'callback')openWorkspace(true);
-</script></html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width,initial-scale=1">
+	<meta name="color-scheme" content="light dark">
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1b1b">
+	<title>Vi Roam · 工作台</title>
+	<link rel="preload" href="fonts/NiphraSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+	<link rel="stylesheet" href="gateway.css">
+</head>
+<body>
+	<main class="entry" id="entry">
+		<div class="entry__inner">
+			<div class="entry__copy">
+				<p class="entry__eyebrow">Vi Roam</p>
+				<h1>进入你的 Pi</h1>
+				<p class="entry__description">使用 VOS 身份继续。授权后会打开你的个人工作台、会话和文件。</p>
+			</div>
+			<div class="entry__actions">
+				<button class="button button--primary" id="enter" type="button">使用 VOS 继续</button>
+				<a class="button button--tertiary" href="standalone" target="_blank" rel="noopener">在新窗口打开</a>
+			</div>
+			<p class="status" id="status" role="status"></p>
+		</div>
+	</main>
+
+	<header class="session-bar" id="session-bar" hidden>
+		<span class="session-bar__title">Vi Roam</span>
+		<span class="session-bar__meta">VOS 会话 · 15 分钟</span>
+		<button class="quiet-button session-bar__leave" id="leave" type="button">退出工作台</button>
+	</header>
+
+	<iframe id="work" name="work" title="Pi Roam" hidden></iframe>
+
+	<script>
+		const button = document.querySelector("#enter");
+		const info = document.querySelector("#status");
+		const frame = document.querySelector("#work");
+		const bar = document.querySelector("#session-bar");
+		const entry = document.querySelector("#entry");
+		const b64 = (bytes) =>
+			btoa(String.fromCharCode(...bytes))
+				.replaceAll("+", "-")
+				.replaceAll("/", "_")
+				.replaceAll("=", "");
+		const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+		const base = "/app/com.ictrek.vi-roam/";
+		let handle;
+		let unsubscribe;
+		let expiry;
+
+		function setStatus(message, tone = "neutral") {
+			info.textContent = message;
+			info.dataset.tone = tone;
+		}
+
+		function leave() {
+			clearTimeout(expiry);
+			unsubscribe?.();
+			if (handle) navigator.sendBeacon(base + "leave", new URLSearchParams({ handle }));
+			handle = undefined;
+			frame.src = "about:blank";
+			frame.hidden = true;
+			bar.hidden = true;
+			entry.hidden = false;
+			setStatus("已退出，可以重新进入。");
+			button.disabled = false;
+		}
+
+		bar.querySelector("button").onclick = leave;
+		window.addEventListener("pagehide", () => {
+			if (handle) leave();
+		});
+
+		async function openWorkspace(callback) {
+			button.disabled = true;
+			setStatus("正在检查工作台连接…");
+			try {
+				const probe = await fetch("https://__ROAM_HOST__/_pilot/reachable", {
+					credentials: "omit",
+					redirect: "error",
+					signal: AbortSignal.timeout(6000),
+				});
+				if (probe.status !== 204) throw Error();
+			} catch {
+				setStatus("无法连接工作台。请检查工作台域名解析和证书后重试。", "error");
+				button.disabled = false;
+				return;
+			}
+
+			setStatus("正在验证 VOS 身份…");
+			try {
+				let code;
+				let verifier = random();
+				let state = random();
+				const standalone = window === window.top;
+				if (callback) {
+					const params = new URLSearchParams(location.search);
+					history.replaceState(null, "", base + "standalone");
+					const saved = JSON.parse(sessionStorage.getItem("vi-roam-pkce"));
+					sessionStorage.removeItem("vi-roam-pkce");
+					if (!saved || saved.state !== params.get("state") || !params.get("code")) throw Error();
+					verifier = saved.verifier;
+					code = params.get("code");
+				} else {
+					const args = {
+						client_id: "com.ictrek.vi-roam",
+						response_type: "code",
+						scope: "openid profile",
+						state,
+						nonce: random(),
+						code_challenge_method: "S256",
+						code_challenge: b64(
+							new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
+						),
+					};
+					if (standalone) {
+						sessionStorage.setItem("vi-roam-pkce", JSON.stringify({ verifier, state }));
+						args.redirect_uri = location.origin + base + "callback";
+						location.assign("/v1000/oauth2/authorize?" + new URLSearchParams(args));
+						return;
+					}
+					const vos = window.vos_platform;
+					const sub = (await vos.getState()).user?.sub;
+					if (!sub) throw Error();
+					const reply = await vos.api.v1000.oauth2.authorize(args);
+					if ((await vos.getState()).user?.sub !== sub) throw Error();
+					unsubscribe = vos.broadcast?.on("user-change", ({ user }) => {
+						if (user?.sub !== sub) leave();
+					});
+					if (reply.state !== state || !reply.code) throw Error();
+					code = reply.code;
+				}
+
+				const res = await fetch(base + "exchange", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ code, verifier, standalone }),
+				});
+				if (!res.ok) throw Error();
+				setStatus("正在打开你的工作台…");
+				const form = document.createElement("form");
+				form.method = "POST";
+				form.action = "https://__ROAM_HOST__/_pilot/start";
+				form.target = "work";
+				const input = document.createElement("input");
+				input.type = "hidden";
+				input.name = "ticket";
+				const result = await res.json();
+				input.value = result.ticket;
+				handle = result.handle;
+				expiry = setTimeout(leave, 900000);
+				bar.hidden = false;
+				form.append(input);
+				document.body.append(form);
+				frame.hidden = false;
+				entry.hidden = true;
+				form.submit();
+				form.remove();
+			} catch {
+				setStatus("授权未完成。请核对 VOS 账号后重试。", "error");
+				button.disabled = false;
+			}
+		}
+
+		button.onclick = () => openWorkspace(false);
+		if (location.pathname === base + "callback") openWorkspace(true);
+	</script>
+</body>
+</html>

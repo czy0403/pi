@@ -1,4 +1,4 @@
-// Single-owner P0-B pilot. The VOS origin never serves instance content.
+// Single-owner P0-C pilot. The VOS origin never serves instance content.
 package main
 
 import (
@@ -32,6 +32,13 @@ const gate = "__Host-roamPilot"
 
 //go:embed index.html
 var page []byte
+
+//go:embed gateway.css
+var gatewayStyles []byte
+
+//go:embed fonts/NiphraSans-latin.woff2
+var niphraSans []byte
+
 var platform = "https://" + os.Getenv("PLATFORM_HOST")
 var host = os.Getenv("ROAM_HOST")
 var api = os.Getenv("VOS_API")
@@ -57,19 +64,10 @@ var proxy = &httputil.ReverseProxy{Transport: socket("web"), Rewrite: func(p *ht
 		p.Out.Header.Del("Authorization")
 	}
 	p.Out.Header.Del("Cookie")
-	for _, c := range p.In.Cookies() {
-		if !strings.HasPrefix(c.Name, gate) {
-			p.Out.AddCookie(c)
-		}
-	}
+	p.Out.Header.Del("Proxy-Authorization")
 }, ModifyResponse: func(res *http.Response) error {
-	cookies := res.Cookies()
+	// Native Pi sign-in uses a bearer token, never a platform or instance cookie.
 	res.Header.Del("Set-Cookie")
-	for _, c := range cookies {
-		if !strings.HasPrefix(c.Name, gate) {
-			res.Header.Add("Set-Cookie", c.String())
-		}
-	}
 	return nil
 }}
 
@@ -140,11 +138,17 @@ func (v *vault) prune() {
 func portal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src https://"+host+"; form-action https://"+host)
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'self'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self' https://"+host+"; frame-src https://"+host+"; form-action https://"+host)
 	switch r.Method + " " + r.URL.Path {
 	case "GET " + base, "GET " + base + "callback", "GET " + base + "standalone":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, strings.ReplaceAll(string(page), "__ROAM_HOST__", host))
+	case "GET " + base + "gateway.css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Write(gatewayStyles)
+	case "GET " + base + "fonts/NiphraSans-latin.woff2":
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Write(niphraSans)
 	case "POST " + base + "leave":
 		if r.Header.Get("Origin") != platform {
 			w.WriteHeader(403)
@@ -209,8 +213,17 @@ func (v *vault) active(r *http.Request) (string, string) {
 
 func workspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Host != host {
+	if r.Host != host || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, strings.Split(host, ":")[0]) {
 		w.WriteHeader(421)
+		return
+	}
+	if r.URL.Path == "/_pilot/reachable" {
+		if r.Method != "GET" || r.Header.Get("Origin") != platform {
+			w.WriteHeader(403)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", platform)
+		w.WriteHeader(204)
 		return
 	}
 	if r.URL.Path == "/_pilot/start" {
@@ -285,22 +298,50 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-func certificate() tls.Certificate {
+// The lab key lives only in memory. Renew its leaf without invalidating the
+// isolated browser's public-key pin. A mounted pair is reloaded on each handshake.
+func workspaceCertificate() func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	name, _, err := net.SplitHostPort(host)
-	if err != nil {
-		log.Fatal(err)
+	if err != nil || name == "" {
+		log.Fatal("invalid workspace host")
 	}
+	dir := os.Getenv("ROAM_TLS_DIR")
+	var mu sync.Mutex
+	var current *tls.Certificate
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		log.Fatal(err)
 	}
-	now := time.Now()
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{name}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(7 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		log.Fatal(err)
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if !strings.EqualFold(hello.ServerName, name) {
+			return nil, fmt.Errorf("unexpected workspace SNI")
+		}
+		if dir != "" {
+			pair, err := tls.LoadX509KeyPair(dir+"/tls.crt", dir+"/tls.key")
+			if err != nil {
+				return nil, err
+			}
+			leaf, err := x509.ParseCertificate(pair.Certificate[0])
+			now := time.Now()
+			if err != nil || leaf.VerifyHostname(name) != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+				return nil, fmt.Errorf("invalid workspace certificate")
+			}
+			return &pair, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		now := time.Now()
+		if current != nil && now.Add(24*time.Hour).Before(current.Leaf.NotAfter) {
+			return current, nil
+		}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{name}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(7 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			return nil, err
+		}
+		current = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: tmpl}
+		return current, nil
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 func main() {
 	go func() {
@@ -310,7 +351,7 @@ func main() {
 			revocations.prune()
 		}
 	}()
-	s := &http.Server{Addr: ":43129", Handler: http.HandlerFunc(workspace), ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate()}, MinVersion: tls.VersionTLS12}}
+	s := &http.Server{Addr: ":8443", Handler: http.HandlerFunc(workspace), ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{GetCertificate: workspaceCertificate(), MinVersion: tls.VersionTLS12}}
 	go func() { log.Fatal(s.ListenAndServeTLS("", "")) }()
 	log.Fatal((&http.Server{Addr: ":8080", Handler: http.HandlerFunc(portal), ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
 }

@@ -24,6 +24,8 @@
 
 ## 维护入口
 
+接入层界面、Gateway 入口与 Pi Roam 视觉桥接见[设计规范](../DESIGN.md)。
+
 个人兼容端点的自动发现与密钥复用边界见[模型同步插件设计](compatible-model-sync.md)。P0-A 已实现[本机 Magpie 目录同步](development.md#magpie-模型同步)，V-Scheduler 的个人授权仍按 [ADR-0008](adr/0008-direct-personal-inference.md) 单独处理。
 
 [开发联调](development.md) · [上游同步](upstream-sync.md) · [发布与升级](release.md) · [架构决策](adr/)
