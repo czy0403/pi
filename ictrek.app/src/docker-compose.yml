@@ -120,7 +120,7 @@ services:
       - traefik.enable=true
       - traefik.docker.network=vos_default
       # Host-network Traefik obtains the current container IP from Docker.
-      - 'traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^__ROAM_PREFIX__(-[a-f0-9]{8})?-roam\.local$$`)'
+      - 'traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^__ROAM_PREFIX__(-[a-f0-9]{8})?-(roam|preview)\.local$$`)'
       - traefik.tcp.routers.vi-roam-work.entrypoints=web
       - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
       - traefik.tcp.routers.vi-roam-work.service=vi-roam-work

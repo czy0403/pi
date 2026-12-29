@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +29,9 @@ const (
 )
 
 var (
-	projectPattern = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
-	hostPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
+	projectPattern   = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
+	hostPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
+	mountNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
 
 type provisioner struct {
@@ -40,6 +42,7 @@ type provisioner struct {
 	pollWait     time.Duration
 
 	mu    sync.Mutex
+	dirMu sync.Mutex
 	locks map[string]*sync.Mutex
 }
 
@@ -58,20 +61,71 @@ func (p *provisioner) prepareBridgeDir(project string) error {
 	if p.instancesDir == "" || !projectPattern.MatchString(project) {
 		return nil
 	}
+	p.dirMu.Lock()
+	defer p.dirMu.Unlock()
+
 	projDir := filepath.Join(p.instancesDir, project)
 	runDir := filepath.Join(projDir, "run")
+	emptyExtDir := filepath.Join(projDir, "empty-ext")
+	isRoot := os.Geteuid() == 0
+
 	if err := os.MkdirAll(projDir, 0755); err != nil {
-		return err
+		if isRoot && errors.Is(err, os.ErrPermission) {
+			// Provisioner holds CAP_CHOWN without CAP_DAC_OVERRIDE; temporarily own
+			// instancesDir while creating a new per-user project directory.
+			if chownErr := os.Chown(p.instancesDir, 0, 0); chownErr != nil {
+				return fmt.Errorf("chown instances dir: %w", chownErr)
+			}
+			defer func() { _ = os.Chown(p.instancesDir, 1000, 1000) }()
+			if err2 := os.MkdirAll(projDir, 0755); err2 != nil {
+				return fmt.Errorf("mkdir project dir: %w", err2)
+			}
+		} else {
+			return err
+		}
 	}
-	// Create run/ BEFORE chowning projDir away from uid 0 (no CAP_DAC_OVERRIDE).
-	// If projDir is already owned by 1000:1000, uid 1000 services create run/ directly.
-	if err := os.MkdirAll(runDir, 0700); err == nil {
-		_ = os.Chmod(runDir, 0700)
-		_ = os.Chown(runDir, 1000, 1000)
+
+	if isRoot {
+		// Temporarily own projDir (which may already be 1000:1000 from earlier releases)
+		// so uid 0 without CAP_DAC_OVERRIDE can create/repair run/ and empty-ext/.
+		if err := os.Chown(projDir, 0, 0); err != nil {
+			return fmt.Errorf("chown project dir for prep: %w", err)
+		}
+		defer func() { _ = os.Chown(projDir, 1000, 1000) }()
+		_ = os.Chmod(projDir, 0755)
 	}
+
+	if err := os.MkdirAll(runDir, 0700); err != nil {
+		return fmt.Errorf("mkdir run dir: %w", err)
+	}
+	if isRoot {
+		_ = os.Chown(runDir, 0, 0)
+	}
+	_ = os.Chmod(runDir, 0700)
+	if isRoot {
+		if err := os.Chown(runDir, 1000, 1000); err != nil {
+			return fmt.Errorf("chown run dir: %w", err)
+		}
+	}
+
+	// empty-ext is owned by 0:0 mode 0555 so uid 1000 cannot write to ungranted rw fallback slots.
+	if err := os.MkdirAll(emptyExtDir, 0555); err != nil {
+		return fmt.Errorf("mkdir empty-ext dir: %w", err)
+	}
+	if isRoot {
+		if err := os.Chown(emptyExtDir, 0, 0); err != nil {
+			return fmt.Errorf("chown empty-ext dir: %w", err)
+		}
+	}
+	if err := os.Chmod(emptyExtDir, 0555); err != nil {
+		return fmt.Errorf("chmod empty-ext dir: %w", err)
+	}
+
 	_ = os.Chmod(projDir, 0755)
-	if err := os.Chown(projDir, 1000, 1000); err != nil && os.Geteuid() == 0 {
-		return err
+	if isRoot {
+		if err := os.Chown(projDir, 1000, 1000); err != nil {
+			return fmt.Errorf("restore project dir owner: %w", err)
+		}
 	}
 	return nil
 }
@@ -160,11 +214,93 @@ func (p *provisioner) callVOS(ctx context.Context, method, path string, body any
 	return env, res.StatusCode, nil
 }
 
+type projectContainerView struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Service string `json:"service"`
+	Image   string `json:"image"`
+	State   string `json:"state"`
+	Health  string `json:"health"`
+}
+
 type projectStatusView struct {
-	Found          bool   `json:"found"`
-	State          string `json:"state"`
-	AggregateState string `json:"aggregate_state"`
-	Healthy        bool   `json:"healthy"`
+	Found          bool                   `json:"found"`
+	State          string                 `json:"state"`
+	AggregateState string                 `json:"aggregate_state"`
+	Healthy        bool                   `json:"healthy"`
+	Image          string                 `json:"image,omitempty"`
+	DeployedAt     string                 `json:"deployed_at,omitempty"`
+	Containers     []projectContainerView `json:"containers,omitempty"`
+}
+
+type projectListItem struct {
+	ComposeProjectName string `json:"compose_project_name"`
+	State              string `json:"state"`
+	DeployedAt         string `json:"deployed_at,omitempty"`
+	CreateTime         string `json:"create_time,omitempty"`
+	UpdatedAt          string `json:"updated_at,omitempty"`
+}
+
+func (p *provisioner) listProjects(ctx context.Context) ([]projectListItem, error) {
+	env, code, err := p.callVOS(ctx, http.MethodGet, "/v1000/app/projects/list?app_id="+url.QueryEscape(appID), nil)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK || env.Code != 0 {
+		return nil, fmt.Errorf("projects list failed: http=%d code=%d", code, env.Code)
+	}
+	var items []projectListItem
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &items); err != nil {
+			return nil, err
+		}
+	}
+	if items == nil {
+		items = []projectListItem{}
+	}
+	return items, nil
+}
+
+type exposedGrantItem struct {
+	GrantID             string `json:"grant_id"`
+	TargetKind          string `json:"target_kind"`
+	VolumeUUID          string `json:"volume_uuid"`
+	Permission          string `json:"permission"`
+	Source              string `json:"source"`
+	Mounted             bool   `json:"mounted"`
+	RO                  *bool  `json:"ro"`
+	UserID              string `json:"user_id,omitempty"`
+	PublicDirectoryUUID string `json:"public_directory_uuid,omitempty"`
+}
+
+type exposedListView struct {
+	ExposedPath string             `json:"exposed_path"`
+	Items       []exposedGrantItem `json:"items"`
+}
+
+func (p *provisioner) listExposed(ctx context.Context) (exposedListView, error) {
+	var out exposedListView
+	out.Items = []exposedGrantItem{}
+	env, code, err := p.callVOS(ctx, http.MethodGet, "/v1000/app/exposed_path/list?app_id="+url.QueryEscape(appID), nil)
+	if err != nil {
+		return out, err
+	}
+	// 10208 = ExposedAppNotGranted (normal when admin hasn't granted any external folder yet).
+	if env.Code == 10208 || env.Code == 10204 {
+		return out, nil
+	}
+	if code != http.StatusOK || env.Code != 0 {
+		return out, fmt.Errorf("exposed list failed: http=%d code=%d", code, env.Code)
+	}
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &out); err != nil {
+			return out, err
+		}
+	}
+	if out.Items == nil {
+		out.Items = []exposedGrantItem{}
+	}
+	return out, nil
 }
 
 func (p *provisioner) status(ctx context.Context, project string) (projectStatusView, error) {
@@ -181,15 +317,13 @@ func (p *provisioner) status(ctx context.Context, project string) (projectStatus
 	}
 	var detail struct {
 		Instance struct {
-			AppID string `json:"app_id"`
-			State string `json:"state"`
+			AppID      string `json:"app_id"`
+			State      string `json:"state"`
+			DeployedAt string `json:"deployed_at"`
 		} `json:"instance"`
 		Runtime struct {
-			AggregateState string `json:"aggregate_state"`
-			Containers     []struct {
-				State  string `json:"state"`
-				Health string `json:"health"`
-			} `json:"containers"`
+			AggregateState string                 `json:"aggregate_state"`
+			Containers     []projectContainerView `json:"containers"`
 		} `json:"runtime"`
 	}
 	if err := json.Unmarshal(env.Data, &detail); err != nil {
@@ -200,7 +334,12 @@ func (p *provisioner) status(ctx context.Context, project string) (projectStatus
 	}
 	view.Found = true
 	view.State = detail.Instance.State
+	view.DeployedAt = detail.Instance.DeployedAt
 	view.AggregateState = detail.Runtime.AggregateState
+	view.Containers = detail.Runtime.Containers
+	if len(detail.Runtime.Containers) > 0 {
+		view.Image = detail.Runtime.Containers[0].Image
+	}
 	if detail.Runtime.AggregateState == "running" && len(detail.Runtime.Containers) > 0 {
 		allHealthy := true
 		for _, c := range detail.Runtime.Containers {
@@ -281,21 +420,96 @@ func (p *provisioner) removeProject(ctx context.Context, project string) error {
 	return p.waitRemoved(ctx, project)
 }
 
-func (p *provisioner) ensure(ctx context.Context, project, roamHost, platformHost string) (bool, error) {
-	mu := p.lockFor(project)
+type extSlotSpec struct {
+	Slot string `json:"slot"` // ro1, ro2, rw1, rw2
+	Src  string `json:"src"`
+	Name string `json:"name"`
+}
+
+type ensureRequest struct {
+	Project      string        `json:"project"`
+	RoamHost     string        `json:"roam_host"`
+	PlatformHost string        `json:"platform_host"`
+	CPUs         float64       `json:"cpus,omitempty"`
+	MemLimitMB   int           `json:"mem_limit_mb,omitempty"`
+	PidsLimit    int           `json:"pids_limit,omitempty"`
+	ExtMounts    []extSlotSpec `json:"ext_mounts,omitempty"`
+	Redeploy     bool          `json:"redeploy,omitempty"`
+}
+
+func validateExtMountPath(src string) bool {
+	if src == "" || !strings.HasPrefix(src, "/") || strings.Contains(src, "..") || strings.ContainsAny(src, "\r\n\x00:") {
+		return false
+	}
+	// Never allow mounting the root exposed directory itself or system paths.
+	cleaned := filepath.Clean(src)
+	if cleaned != src || strings.HasSuffix(cleaned, "/exposed") || cleaned == "/" {
+		return false
+	}
+	return true
+}
+
+func buildDeployEnv(req ensureRequest) (map[string]string, error) {
+	envVars := map[string]string{
+		"ROAM_HOST": req.RoamHost,
+	}
+	if req.PlatformHost != "" {
+		envVars["PLATFORM_HOST"] = req.PlatformHost
+	}
+	if req.CPUs > 0 {
+		if req.CPUs < 0.5 || req.CPUs > 32 {
+			return nil, errors.New("invalid cpus limit")
+		}
+		envVars["INSTANCE_CPUS"] = strconv.FormatFloat(req.CPUs, 'f', -1, 64)
+	}
+	if req.MemLimitMB > 0 {
+		if req.MemLimitMB < 256 || req.MemLimitMB > 65536 {
+			return nil, errors.New("invalid mem_limit_mb")
+		}
+		envVars["INSTANCE_MEM_LIMIT"] = fmt.Sprintf("%dm", req.MemLimitMB)
+	}
+	if req.PidsLimit > 0 {
+		if req.PidsLimit < 64 || req.PidsLimit > 4096 {
+			return nil, errors.New("invalid pids_limit")
+		}
+		envVars["INSTANCE_PIDS_LIMIT"] = strconv.Itoa(req.PidsLimit)
+	}
+	slotMap := map[string][2]string{
+		"ro1": {"EXT_RO_1_SRC", "EXT_RO_1_NAME"},
+		"ro2": {"EXT_RO_2_SRC", "EXT_RO_2_NAME"},
+		"rw1": {"EXT_RW_1_SRC", "EXT_RW_1_NAME"},
+		"rw2": {"EXT_RW_2_SRC", "EXT_RW_2_NAME"},
+	}
+	for _, m := range req.ExtMounts {
+		keys, ok := slotMap[m.Slot]
+		if !ok || !validateExtMountPath(m.Src) || !mountNamePattern.MatchString(m.Name) {
+			return nil, fmt.Errorf("invalid ext mount slot=%q", m.Slot)
+		}
+		envVars[keys[0]] = m.Src
+		envVars[keys[1]] = m.Name
+	}
+	return envVars, nil
+}
+
+func (p *provisioner) ensure(ctx context.Context, req ensureRequest) (bool, error) {
+	mu := p.lockFor(req.Project)
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := p.prepareBridgeDir(project); err != nil {
+	if err := p.prepareBridgeDir(req.Project); err != nil {
 		return false, fmt.Errorf("prepare bridge dir: %w", err)
 	}
+	envVars, err := buildDeployEnv(req)
+	if err != nil {
+		return false, err
+	}
 
-	st, err := p.status(ctx, project)
+	st, err := p.status(ctx, req.Project)
 	if err != nil {
 		return false, err
 	}
 	if st.Found {
-		if st.State == "deployed" && st.AggregateState == "running" {
+		if !req.Redeploy && st.State == "deployed" && st.AggregateState == "running" {
 			return false, nil
 		}
 		if st.State == "deploying" {
@@ -309,24 +523,23 @@ func (p *provisioner) ensure(ctx context.Context, project, roamHost, platformHos
 					return false, errors.New("deploying timeout")
 				case <-time.After(p.pollWait):
 				}
-				st, err = p.status(ctx, project)
+				st, err = p.status(ctx, req.Project)
 				if err != nil {
 					return false, err
 				}
 			}
-			if st.Found && st.State == "deployed" && st.AggregateState == "running" {
+			if !req.Redeploy && st.Found && st.State == "deployed" && st.AggregateState == "running" {
 				return false, nil
 			}
 		}
-		if st.Found && st.State == "deployed" && st.AggregateState == "absent" {
-			// After an app upgrade containers may briefly recreate; wait briefly before re-deploying.
+		if !req.Redeploy && st.Found && st.State == "deployed" && st.AggregateState == "absent" {
 			for range 10 {
 				select {
 				case <-ctx.Done():
 					return false, ctx.Err()
 				case <-time.After(p.pollWait):
 				}
-				st, err = p.status(ctx, project)
+				st, err = p.status(ctx, req.Project)
 				if err != nil {
 					return false, err
 				}
@@ -336,22 +549,16 @@ func (p *provisioner) ensure(ctx context.Context, project, roamHost, platformHos
 			}
 		}
 		if st.Found {
-			if err := p.removeProject(ctx, project); err != nil {
+			if err := p.removeProject(ctx, req.Project); err != nil {
 				return false, err
 			}
 		}
 	}
 
-	envVars := map[string]string{
-		"ROAM_HOST": roamHost,
-	}
-	if platformHost != "" {
-		envVars["PLATFORM_HOST"] = platformHost
-	}
 	env, code, err := p.callVOS(ctx, http.MethodPost, "/v1000/app/projects/deploy_async", map[string]any{
 		"app_id":               appID,
 		"project_name":         projectTemplate,
-		"compose_project_name": project,
+		"compose_project_name": req.Project,
 		"env_vars":             envVars,
 		"health_timeout_secs":  180,
 	})
@@ -361,7 +568,7 @@ func (p *provisioner) ensure(ctx context.Context, project, roamHost, platformHos
 	if code != http.StatusOK || env.Code != 0 {
 		return false, fmt.Errorf("deploy_async failed: http=%d code=%d", code, env.Code)
 	}
-	if err := p.waitDeployed(ctx, project); err != nil {
+	if err := p.waitDeployed(ctx, req.Project); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -384,6 +591,26 @@ func (p *provisioner) handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		io.WriteString(w, "ok")
 	})
+	mux.HandleFunc("GET /list", func(w http.ResponseWriter, r *http.Request) {
+		items, err := p.listProjects(r.Context())
+		if err != nil {
+			log.Printf("list projects: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"items": items})
+	})
+	mux.HandleFunc("GET /exposed", func(w http.ResponseWriter, r *http.Request) {
+		view, err := p.listExposed(r.Context())
+		if err != nil {
+			log.Printf("list exposed: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(view)
+	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		project := r.URL.Query().Get("project")
 		if !projectPattern.MatchString(project) {
@@ -400,19 +627,15 @@ func (p *provisioner) handler() http.Handler {
 		json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("POST /ensure", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Project      string `json:"project"`
-			RoamHost     string `json:"roam_host"`
-			PlatformHost string `json:"platform_host"`
-		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil ||
+		var req ensureRequest
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req) != nil ||
 			!projectPattern.MatchString(req.Project) ||
 			!hostPattern.MatchString(req.RoamHost) ||
 			(req.PlatformHost != "" && !hostPattern.MatchString(req.PlatformHost)) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		created, err := p.ensure(r.Context(), req.Project, req.RoamHost, req.PlatformHost)
+		created, err := p.ensure(r.Context(), req)
 		if err != nil {
 			log.Printf("ensure %s: %v", req.Project, err)
 			w.WriteHeader(http.StatusBadGateway)

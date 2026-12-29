@@ -35,20 +35,26 @@ func public(ip netip.Addr) bool {
 var modes = map[string]int{"isolated": 1, "internal": 2, "internet": 3}
 var instanceDirPattern = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
 
+type trackedMeta struct {
+	level int
+	isSSH bool
+}
+
 type instancePolicy struct {
-	mu       sync.Mutex
-	updates  sync.Mutex
-	limit    int
-	selected int
-	active   map[net.Conn]int
-	dir      string
+	mu            sync.Mutex
+	updates       sync.Mutex
+	limit         int
+	selected      int
+	sshRestricted bool
+	active        map[net.Conn]trackedMeta
+	dir           string
 }
 
 func newInstancePolicy(limit int, dir string) *instancePolicy {
 	p := &instancePolicy{
 		limit:    limit,
 		selected: limit,
-		active:   make(map[net.Conn]int),
+		active:   make(map[net.Conn]trackedMeta),
 		dir:      dir,
 	}
 	if dir != "" {
@@ -61,9 +67,33 @@ func newInstancePolicy(limit int, dir string) *instancePolicy {
 					}
 				}
 			}
+			if st, err := root.Lstat("ssh-restricted"); err == nil && st.Mode().IsRegular() && st.Size() < 8 {
+				if value, err := root.ReadFile("ssh-restricted"); err == nil && strings.TrimSpace(string(value)) == "1" {
+					p.sshRestricted = true
+				}
+			}
 		}
 	}
 	return p
+}
+
+func (p *instancePolicy) setSSHRestricted(restricted bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sshRestricted = restricted
+	if restricted {
+		for conn, meta := range p.active {
+			if meta.isSSH {
+				conn.Close()
+			}
+		}
+	}
+}
+
+func (p *instancePolicy) isSSHRestricted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sshRestricted
 }
 
 func (p *instancePolicy) change(mode string) bool {
@@ -74,8 +104,8 @@ func (p *instancePolicy) change(mode string) bool {
 		return false
 	}
 	p.selected = level
-	for conn, required := range p.active {
-		if level < required {
+	for conn, meta := range p.active {
+		if level < meta.level {
 			conn.Close()
 		}
 	}
@@ -93,10 +123,22 @@ func (p *instancePolicy) currentName() string {
 	return "isolated"
 }
 
+func isSSHTarget(host, port string) bool {
+	if port == "22" {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(host))
+	return lower == "ssh.github.com" || strings.HasPrefix(lower, "ssh.") || strings.Contains(lower, ".ssh.")
+}
+
 func (p *instancePolicy) dial(ctx context.Context, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
+	}
+	sshTarget := isSSHTarget(host, port)
+	if sshTarget && p.isSSHRestricted() {
+		return nil, net.InvalidAddrError("ssh restricted in shared session")
 	}
 	level := 3
 	if strings.Contains(","+os.Getenv("INTERNAL_TARGETS")+",", ","+addr+",") && !strings.ContainsAny(addr, ",/ ") {
@@ -127,12 +169,12 @@ func (p *instancePolicy) dial(ctx context.Context, addr string) (net.Conn, error
 		}
 		addr = net.JoinHostPort(ips[0].Unmap().String(), port)
 	}
-	return p.trackedDial(ctx, addr, level)
+	return p.trackedDial(ctx, addr, level, sshTarget)
 }
 
-func (p *instancePolicy) trackedDial(ctx context.Context, addr string, level int) (net.Conn, error) {
+func (p *instancePolicy) trackedDial(ctx context.Context, addr string, level int, isSSH bool) (net.Conn, error) {
 	p.mu.Lock()
-	allowed := level <= p.selected
+	allowed := level <= p.selected && (!isSSH || !p.sshRestricted)
 	p.mu.Unlock()
 	if !allowed {
 		return nil, net.InvalidAddrError(addr)
@@ -143,11 +185,11 @@ func (p *instancePolicy) trackedDial(ctx context.Context, addr string, level int
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if level > p.selected {
+	if level > p.selected || (isSSH && p.sshRestricted) {
 		conn.Close()
 		return nil, net.InvalidAddrError(addr)
 	}
-	p.active[conn] = level
+	p.active[conn] = trackedMeta{level: level, isSSH: isSSH}
 	return &tracked{Conn: conn, policy: p}, nil
 }
 
@@ -243,7 +285,7 @@ func (p *instancePolicy) schedulerHandler() http.HandlerFunc {
 			if addr != "v-router:8080" {
 				return nil, net.InvalidAddrError(addr)
 			}
-			return p.trackedDial(ctx, addr, 1)
+			return p.trackedDial(ctx, addr, 1, false)
 		},
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 5 * time.Minute,
@@ -275,6 +317,36 @@ func (p *instancePolicy) schedulerHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 		w.WriteHeader(res.StatusCode)
 		io.Copy(w, res.Body)
+	}
+}
+
+func (p *instancePolicy) sshPolicyHandler() http.HandlerFunc {
+	flagPath := filepath.Join(p.dir, "ssh-restricted")
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			p.updates.Lock()
+			defer p.updates.Unlock()
+			switch r.URL.Path {
+			case "/restrict":
+				if p.dir != "" {
+					_ = os.WriteFile(flagPath, []byte("1"), 0600)
+				}
+				p.setSSHRestricted(true)
+			case "/allow":
+				if p.dir != "" {
+					_ = os.WriteFile(flagPath, []byte("0"), 0600)
+				}
+				p.setSSHRestricted(false)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		if p.isSSHRestricted() {
+			fmt.Fprint(w, "restricted")
+		} else {
+			fmt.Fprint(w, "allowed")
+		}
 	}
 }
 
@@ -331,7 +403,10 @@ func (m *egressManager) ensureDir(dir string) error {
 	if err := serveUnix(filepath.Join(dir, "scheduler"), p.schedulerHandler()); err != nil {
 		return err
 	}
-	log.Printf("egress attached %s (limit=%d selected=%s)", dir, m.limit, p.currentName())
+	if err := serveUnix(filepath.Join(dir, "ssh-policy"), p.sshPolicyHandler()); err != nil {
+		return err
+	}
+	log.Printf("egress attached %s (limit=%d selected=%s ssh_restricted=%v)", dir, m.limit, p.currentName(), p.isSSHRestricted())
 	return nil
 }
 

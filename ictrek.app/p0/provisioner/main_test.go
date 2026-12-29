@@ -151,3 +151,75 @@ func TestProvisionerStopPreservesVolumesAndRejectsBadNames(t *testing.T) {
 		t.Fatalf("token was not re-read on rotation: %q", gotToken)
 	}
 }
+
+func TestProvisionerLimitsExtMountsAndExposed(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "access-token")
+	if err := os.WriteFile(tokPath, []byte("tok-p015"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotEnv map[string]any
+	vosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1000/app/exposed_path/list":
+			json.NewEncoder(w).Encode(map[string]any{"code": 10208, "msg": "not granted"})
+		case "/v1000/app/projects/list":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []map[string]any{
+				{"compose_project_name": "vr-0123456789abcdef01234567", "state": "deployed"},
+			}})
+		case "/v1000/app/projects/status":
+			if gotEnv == nil {
+				json.NewEncoder(w).Encode(map[string]any{"code": 10226})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"instance": map[string]any{"app_id": appID, "state": "deployed"},
+				"runtime": map[string]any{
+					"aggregate_state": "running",
+					"containers":      []map[string]any{{"state": "running", "health": "healthy", "image": "vi-roam:0.1.0-p0.15"}},
+				},
+			}})
+		case "/v1000/app/projects/deploy_async":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			gotEnv, _ = body["env_vars"].(map[string]any)
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"task_id": "t-1"}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer vosSrv.Close()
+
+	p := newProvisioner(vosSrv.URL, tokPath)
+	p.instancesDir = t.TempDir()
+	p.pollWait = 5 * time.Millisecond
+	h := p.handler()
+
+	// 10208 returns clean empty exposed list.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/exposed", nil))
+	if w.Code != 200 {
+		t.Fatalf("/exposed failed: %d", w.Code)
+	}
+
+	// Reject mounting the exposed root itself or path traversal.
+	for _, bad := range []string{"/share/v/apps/com.ictrek.vi-roam/exposed", "/share/v/../etc", "relative/path"} {
+		if validateExtMountPath(bad) {
+			t.Fatalf("unsafe mount path accepted: %q", bad)
+		}
+	}
+
+	// Valid ensure passes resource limits & ext mounts and creates empty-ext dir.
+	payload := `{"project":"vr-0123456789abcdef01234567","roam_host":"m112-01234567-roam.local:1180","platform_host":"192.168.1.35:1180","cpus":3,"mem_limit_mb":4096,"pids_limit":512,"ext_mounts":[{"slot":"ro1","src":"/share/v/apps/com.ictrek.vi-roam/exposed/v/public/docs","name":"public-docs"}]}`
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/ensure", bytes.NewBufferString(payload)))
+	if w.Code != 200 {
+		t.Fatalf("ensure with limits/mounts failed: %d", w.Code)
+	}
+	if gotEnv["INSTANCE_CPUS"] != "3" || gotEnv["INSTANCE_MEM_LIMIT"] != "4096m" || gotEnv["INSTANCE_PIDS_LIMIT"] != "512" || gotEnv["EXT_RO_1_NAME"] != "public-docs" {
+		t.Fatalf("unexpected deploy env: %+v", gotEnv)
+	}
+	if _, err := os.Stat(filepath.Join(p.instancesDir, "vr-0123456789abcdef01234567", "empty-ext")); err != nil {
+		t.Fatalf("empty-ext dir missing: %v", err)
+	}
+}

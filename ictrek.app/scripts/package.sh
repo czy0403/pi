@@ -50,7 +50,7 @@ instance = yaml.safe_load((root / "projects/vi-roam-instance/docker-compose.yml"
 assert not gateway.get("ports") and not instance.get("ports")
 assert instance["network_mode"] == "none"
 assert gateway["environment"]["ROAM_HOST"] == dns + ":1180"
-assert f"traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^{prefix}(-[a-f0-9]{{8}})?-roam\\.local$$`)" in gateway["labels"]
+assert f"traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^{prefix}(-[a-f0-9]{{8}})?-(roam|preview)\\.local$$`)" in gateway["labels"]
 PY
 tar -C "$out/files" -czf "$out/app.tar.gz" .env manifest.yml configs.yml routers.yml docker-compose.yml README.en.md README.zh-CN.md README.zh-TW.md projects
 python3 scripts/check_offline.py "$out/app.tar.gz"

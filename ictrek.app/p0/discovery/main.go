@@ -17,7 +17,7 @@ import (
 func buildPattern(host string) (*regexp.Regexp, error) {
 	lower := strings.ToLower(strings.TrimSuffix(host, "."))
 	prefix := strings.TrimSuffix(lower, "-roam.local")
-	return regexp.Compile(`^` + regexp.QuoteMeta(prefix) + `(-[a-f0-9]{8})?-roam\.local\.$`)
+	return regexp.Compile(`^` + regexp.QuoteMeta(prefix) + `(-[a-f0-9]{8})?-(roam|preview)\.local\.$`)
 }
 
 // matchedNames returns all queried hostnames matching this device's Vi Roam mDNS pattern.

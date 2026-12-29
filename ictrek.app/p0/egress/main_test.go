@@ -22,7 +22,7 @@ func TestPolicy(t *testing.T) {
 	}
 	a, b := net.Pipe()
 	defer b.Close()
-	p.active[a] = 2
+	p.active[a] = trackedMeta{level: 2}
 	if !p.change("isolated") {
 		t.Fatal("change")
 	}
@@ -38,8 +38,8 @@ func TestPerInstancePolicyIsolation(t *testing.T) {
 	defer a2.Close()
 	b1, b2 := net.Pipe()
 	defer b2.Close()
-	pA.active[a1] = 3
-	pB.active[b1] = 3
+	pA.active[a1] = trackedMeta{level: 3}
+	pB.active[b1] = trackedMeta{level: 3}
 
 	if !pA.change("isolated") {
 		t.Fatal("user A should tighten to isolated")
@@ -77,5 +77,52 @@ func TestProxyRejectsNonPublicTargets(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatalf("unexpected response %d", w.Code)
 		}
+	}
+}
+
+func TestSSHRestrictionInSharedSession(t *testing.T) {
+	p := newInstancePolicy(3, t.TempDir())
+	sshConn, sshPeer := net.Pipe()
+	defer sshPeer.Close()
+	webConn, webPeer := net.Pipe()
+	defer webPeer.Close()
+	p.active[sshConn] = trackedMeta{level: 3, isSSH: true}
+	p.active[webConn] = trackedMeta{level: 3, isSSH: false}
+
+	h := p.sshPolicyHandler()
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest("POST", "/restrict", nil))
+	if w.Code != 200 || !p.isSSHRestricted() {
+		t.Fatalf("restrict failed: code=%d restricted=%v", w.Code, p.isSSHRestricted())
+	}
+	// Active SSH tunnel must close immediately.
+	if _, err := sshPeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("active SSH connection was not closed on restrict")
+	}
+	// Non-SSH connection stays open.
+	done := make(chan error, 1)
+	go func() {
+		_, err := webConn.Write([]byte("hi"))
+		done <- err
+	}()
+	buf := make([]byte, 2)
+	if n, err := webPeer.Read(buf); err != nil || n != 2 || string(buf) != "hi" {
+		t.Fatalf("non-SSH connection disrupted: %v", err)
+	}
+	<-done
+
+	// New SSH dial attempts must be rejected while restricted.
+	if _, err := p.dial(t.Context(), "ssh.github.com:443"); err == nil {
+		t.Fatal("ssh.github.com:443 allowed while restricted")
+	}
+	if _, err := p.dial(t.Context(), "192.168.1.201:22"); err == nil {
+		t.Fatal("port 22 allowed while restricted")
+	}
+
+	// Lifting restriction restores SSH allowed state.
+	w = httptest.NewRecorder()
+	h(w, httptest.NewRequest("POST", "/allow", nil))
+	if w.Code != 200 || p.isSSHRestricted() {
+		t.Fatalf("allow failed: code=%d restricted=%v", w.Code, p.isSSHRestricted())
 	}
 }
