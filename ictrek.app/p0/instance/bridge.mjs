@@ -1,10 +1,21 @@
 // The instance has only loopback. The Gateway mounts its socket directory read-only.
 import { spawn, execFile } from "node:child_process";
-import { unlinkSync, mkdirSync, lstatSync, symlinkSync, readlinkSync } from "node:fs";
+import { unlinkSync, mkdirSync, lstatSync, symlinkSync, readlinkSync, writeFileSync, statSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { connect, createServer } from "node:net";
 import { relay } from "./network.mjs";
 import { refresh, update } from "./models.mjs";
+
+// Fail closed if persistent home storage is missing or not writable.
+function verifyHomeStorage() {
+	const home = process.env.HOME || "/home/node";
+	const st = statSync(home);
+	if (!st.isDirectory()) throw Error("persistent home is not a directory");
+	const probe = `${home}/.vi-roam-storage-probe-${process.pid}`;
+	writeFileSync(probe, "ok", { mode: 0o600 });
+	unlinkSync(probe);
+}
+verifyHomeStorage();
 
 relay("out", 43129);
 relay("scheduler", 43130);
@@ -45,7 +56,13 @@ httpServer((req, res) => settings(req, res, false)).listen(settingsPath);
 const args = ["--conditions=source", "--disable-warning=ExperimentalWarning", "/opt/pi/apps/roam/src/bin.ts"];
 const plugins = "/home/node/.config/pi/server/default/plugins";
 mkdirSync(plugins, { recursive: true });
-for (const name of ["scheduler", "environment"]) {
+const managedPlugins = ["scheduler", "environment"];
+// Auto-enable vos-frame for new multi-user instances without conflicting with legacy install-frame.sh.
+const legacyFrameDir = "/home/node/.local/vi-roam/frame-0.1.0-checked";
+if (process.env.PLATFORM_HOST && !lstatSync(legacyFrameDir, { throwIfNoEntry: false })) {
+	managedPlugins.push("vos-frame");
+}
+for (const name of managedPlugins) {
 	const source = "/opt/pi/ictrek.app/plugins/" + name;
 	const dest = plugins + "/ictrek-" + name;
 	if (!lstatSync(dest, { throwIfNoEntry: false })) symlinkSync(source, dest);
@@ -59,6 +76,7 @@ server.on("exit", (code) => process.exit(code ?? 1));
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => server.kill(signal));
 
 function socket(name) {
+	mkdirSync("/bridge/run", { recursive: true, mode: 0o700 });
 	const path = "/bridge/run/" + name;
 	try {
 		unlinkSync(path);

@@ -61,6 +61,7 @@
 		const retry = document.querySelector("#retry");
 		let awaitingReturn = false;
 		let certificateTab;
+		let activeRoamHost = "__ROAM_HOST__";
 		const alternate = document.querySelector("#alternate");
 		const detach = document.querySelector("#detach");
 		const frame = document.querySelector("#work");
@@ -217,7 +218,7 @@
 			}
 			certificateTab.opener = null;
 			awaitingReturn = true;
-			certificateTab.location.replace("https://__ROAM_HOST__/_pilot/certificate");
+			certificateTab.location.replace("https://" + activeRoamHost + "/_pilot/certificate");
 		};
 
 		function resume() {
@@ -279,22 +280,6 @@
 			button.hidden = false;
 			button.disabled = alternate.disabled = detach.disabled = true;
 			try {
-				setStatus("正在检查工作台连接…");
-				try {
-					const probe = await fetch("https://__ROAM_HOST__/_pilot/reachable", {
-						credentials: "omit",
-						redirect: "error",
-						signal: AbortSignal.timeout(6000),
-					});
-					if (probe.status !== 204) throw Error();
-				} catch {
-					setStatus("无法连接 __ROAM_HOST__。请检查局域网连接和设备证书。", "error");
-					retryMode = mode;
-					recovery.hidden = false;
-					button.hidden = true;
-					return;
-				}
-				if (attempt !== generation) return;
 				setStatus("正在验证 VOS 身份…");
 				const verifier = random();
 				const state = random();
@@ -321,6 +306,7 @@
 				};
 				const reply = await vos.api.v1000.oauth2.authorize(args);
 				if (reply.state !== state || !reply.code || !valid((await vos.getState()).user, sub) || attempt !== generation) throw Error();
+				setStatus("正在准备个人工作台…");
 				const res = await fetch(base + "exchange", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -328,12 +314,31 @@
 				});
 				if (!res.ok) throw Error();
 				const result = await res.json();
+				const roamHost = result.roam_host || activeRoamHost;
+				activeRoamHost = roamHost;
 				try {
+					setStatus("正在检查工作台连接…");
+					try {
+						const probe = await fetch("https://" + roamHost + "/_pilot/reachable", {
+							credentials: "omit",
+							redirect: "error",
+							signal: AbortSignal.timeout(6000),
+						});
+						if (probe.status !== 204) throw Error();
+					} catch {
+						revoke(result.handle);
+						setStatus("无法连接 " + roamHost + "。请检查局域网连接和设备证书。", "error");
+						retryMode = mode;
+						recovery.hidden = false;
+						button.hidden = true;
+						return;
+					}
 					if (!valid((await vos.getState()).user, sub) || attempt !== generation) throw Error();
 					if (popup && (popup.closed || popup.document !== target)) throw Error();
+					setStatus("正在打开你的工作台…");
 					const form = target.createElement("form");
 					form.method = "POST";
-					form.action = "https://__ROAM_HOST__/_pilot/start";
+					form.action = "https://" + roamHost + "/_pilot/start";
 					form.target = separate ? "_self" : frame.name;
 					const input = target.createElement("input");
 					input.type = "hidden";
@@ -374,9 +379,9 @@
 			}
 		}
 
-		button.onclick = () => openWorkspace("embedded");
+		button.onclick = () => openWorkspace(retryMode = "embedded");
 		retry.onclick = () => openWorkspace(retryMode);
-		alternate.onclick = detach.onclick = () => openWorkspace("window");
+		alternate.onclick = detach.onclick = () => openWorkspace(retryMode = "window");
 	</script>
 </body>
 </html>

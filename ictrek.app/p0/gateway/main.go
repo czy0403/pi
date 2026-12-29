@@ -1,26 +1,24 @@
-// Single-owner P0-D pilot. The VOS origin never serves instance content.
+// Multi-user Vi Roam Gateway. The VOS origin never serves instance content.
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -49,58 +47,329 @@ var niphraSans []byte
 var platform = "https://" + os.Getenv("PLATFORM_HOST")
 var host = os.Getenv("ROAM_HOST")
 var api = os.Getenv("VOS_API")
+var legacyBridgeDir = envOr("LEGACY_BRIDGE_DIR", "/bridge")
+var instancesDir = envOr("INSTANCES_DIR", "/instances")
+var provisionerSock = envOr("PROVISIONER_SOCK", "/prov/provisioner.sock")
+
 var vos = &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func socket(name string) *http.Transport {
-	return &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", "/bridge/run/"+name)
-	}, ResponseHeaderTimeout: 20 * time.Second}
+var (
+	store  *instanceStore
+	tlsMgr *tlsManager
+
+	provisionLocksMu sync.Mutex
+	provisionLocks   = make(map[string]*sync.Mutex)
+
+	// Overrideable in tests.
+	ensureBackendFn = callProvisionerEnsure
+	stopBackendFn   = callProvisionerStop
+)
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
-var control = &http.Client{Transport: socket("control"), Timeout: 18 * time.Second, CheckRedirect: vos.CheckRedirect}
+func lockForSubject(subDigest string) *sync.Mutex {
+	provisionLocksMu.Lock()
+	defer provisionLocksMu.Unlock()
+	m := provisionLocks[subDigest]
+	if m == nil {
+		m = &sync.Mutex{}
+		provisionLocks[subDigest] = m
+	}
+	return m
+}
+
+func unixTransport(sockPath string, respTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", sockPath)
+		},
+		ResponseHeaderTimeout: respTimeout,
+	}
+}
+
+func controlClientFor(inst instanceRecord, timeout time.Duration) *http.Client {
+	sockPath := filepath.Join(inst.socketDir(legacyBridgeDir, instancesDir), "control")
+	return &http.Client{
+		Transport:     unixTransport(sockPath, timeout),
+		Timeout:       timeout,
+		CheckRedirect: vos.CheckRedirect,
+	}
+}
 
 // Pi Roam 1.12 issues two base64url components (12 and 32 bytes).
 // A platform JWT must never cross this boundary.
 var piBearer = regexp.MustCompile(`^Bearer [A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$`)
 
-var proxy = &httputil.ReverseProxy{Transport: socket("web"), Rewrite: func(p *httputil.ProxyRequest) {
-	p.Out.URL.Scheme = "http"
-	p.Out.URL.Host = "instance"
-	p.Out.Host = host
-	if !piBearer.MatchString(p.In.Header.Get("Authorization")) || len(p.In.Header.Values("Authorization")) != 1 {
-		p.Out.Header.Del("Authorization")
+func rewriteInstanceRequest(targetHost string) func(*httputil.ProxyRequest) {
+	return func(p *httputil.ProxyRequest) {
+		p.Out.URL.Scheme = "http"
+		p.Out.URL.Host = "instance"
+		p.Out.Host = targetHost
+		if !piBearer.MatchString(p.In.Header.Get("Authorization")) || len(p.In.Header.Values("Authorization")) != 1 {
+			p.Out.Header.Del("Authorization")
+		}
+		p.Out.Header.Del("Cookie")
+		p.Out.Header.Del("Proxy-Authorization")
 	}
-	p.Out.Header.Del("Cookie")
-	p.Out.Header.Del("Proxy-Authorization")
-}, ModifyResponse: func(res *http.Response) error {
+}
+
+func stripInstanceCookies(res *http.Response) error {
 	// Native Pi sign-in uses a bearer token, never a platform or instance cookie.
 	res.Header.Del("Set-Cookie")
 	return nil
-}}
-
-func owner(sub string) bool {
-	return sub != "" && fmt.Sprintf("%x", sha256.Sum256([]byte(sub))) == os.Getenv("OWNER_DIGEST")
 }
 
-func authorized(token string) bool {
+func proxyFor(inst instanceRecord) *httputil.ReverseProxy {
+	sockPath := filepath.Join(inst.socketDir(legacyBridgeDir, instancesDir), "web")
+	return &httputil.ReverseProxy{
+		Transport:      unixTransport(sockPath, 20*time.Second),
+		Rewrite:        rewriteInstanceRequest(inst.RoamHost),
+		ModifyResponse: stripInstanceCookies,
+	}
+}
+
+type userInfoResult struct {
+	Sub      string
+	Enabled  bool
+	Disabled bool // authoritatively disabled or deleted (enable!=1 or 401/403)
+	OK       bool
+}
+
+func fetchUserInfo(token string) userInfoResult {
 	if token == "" {
-		return false
+		return userInfoResult{}
 	}
 	r, err := http.NewRequest("GET", api+"/userinfo", nil)
 	if err != nil {
-		return false
+		return userInfoResult{}
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
 	res, err := vos.Do(r)
 	if err != nil {
-		return false
+		return userInfoResult{}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return userInfoResult{Disabled: true}
+	}
+	if res.StatusCode != http.StatusOK {
+		return userInfoResult{}
+	}
 	var user struct {
 		Sub    string
 		Enable int
 	}
-	return res.StatusCode == 200 && json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&user) == nil && user.Enable == 1 && owner(user.Sub)
+	if json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&user) != nil || user.Sub == "" {
+		return userInfoResult{}
+	}
+	if user.Enable != 1 {
+		return userInfoResult{Sub: user.Sub, Disabled: true}
+	}
+	return userInfoResult{Sub: user.Sub, Enabled: true, OK: true}
+}
+
+func authorizedFor(token, expectedSub string) (userInfoResult, bool) {
+	info := fetchUserInfo(token)
+	if !info.OK || !info.Enabled {
+		return info, false
+	}
+	if expectedSub != "" && info.Sub != expectedSub {
+		return info, false
+	}
+	// If single-owner pilot mode is explicitly forced without a store (legacy unit tests), honor OWNER_DIGEST.
+	if store == nil {
+		if digest := os.Getenv("OWNER_DIGEST"); digest != "" && digestSub(info.Sub) != digest {
+			return info, false
+		}
+	}
+	return info, true
+}
+
+func callProvisionerEnsure(ctx context.Context, inst instanceRecord) error {
+	body, _ := json.Marshal(map[string]string{
+		"project":       inst.ComposeProject,
+		"roam_host":     inst.RoamHost,
+		"platform_host": strings.TrimPrefix(platform, "https://"),
+	})
+	client := &http.Client{
+		Transport: unixTransport(provisionerSock, 210*time.Second),
+		Timeout:   210 * time.Second,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://provisioner/ensure", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("provisioner ensure returned %d", res.StatusCode)
+	}
+	return nil
+}
+
+func callProvisionerStop(ctx context.Context, composeProject string) error {
+	body, _ := json.Marshal(map[string]string{"project": composeProject})
+	client := &http.Client{
+		Transport: unixTransport(provisionerSock, 120*time.Second),
+		Timeout:   120 * time.Second,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://provisioner/stop", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("provisioner stop returned %d", res.StatusCode)
+	}
+	return nil
+}
+
+func waitInstanceSockets(ctx context.Context, inst instanceRecord, timeout time.Duration) error {
+	dir := inst.socketDir(legacyBridgeDir, instancesDir)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		_, errWeb := os.Stat(filepath.Join(dir, "web"))
+		_, errCtrl := os.Stat(filepath.Join(dir, "control"))
+		if errWeb == nil && errCtrl == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("instance sockets not ready")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func ensureUserInstance(ctx context.Context, sub string) (instanceRecord, error) {
+	subDigest := digestSub(sub)
+	if store == nil {
+		return instanceRecord{
+			SubDigest:      subDigest,
+			ComposeProject: "vr-" + subDigest[:24],
+			RoamHost:       host,
+			BridgeMode:     "legacy",
+			Status:         "active",
+		}, nil
+	}
+	mu := lockForSubject(subDigest)
+	mu.Lock()
+	defer mu.Unlock()
+
+	inst, _, err := store.allocateForUser(subDigest, host)
+	if err != nil {
+		return inst, err
+	}
+	if inst.BridgeMode == "project" {
+		runDir := inst.socketDir(legacyBridgeDir, instancesDir)
+		if err := os.MkdirAll(runDir, 0700); err != nil {
+			return inst, fmt.Errorf("prepare instance bridge dir: %w", err)
+		}
+		if err := ensureBackendFn(ctx, inst); err != nil {
+			return inst, err
+		}
+		if err := waitInstanceSockets(ctx, inst, 20*time.Second); err != nil {
+			return inst, err
+		}
+	} else {
+		// Legacy instance: if stopped (e.g. after temporary disable), re-ensure it too.
+		if inst.Status == "disabled" {
+			if err := ensureBackendFn(ctx, inst); err != nil {
+				return inst, err
+			}
+			if err := waitInstanceSockets(ctx, inst, 20*time.Second); err != nil {
+				return inst, err
+			}
+		}
+	}
+	if err := store.setStatus(subDigest, "active"); err != nil {
+		return inst, err
+	}
+	inst.Status = "active"
+	return inst, nil
+}
+
+func handleAccountDisabled(subDigest, composeProject string) {
+	sessions.revokeSubject(subDigest)
+	if store != nil {
+		_ = store.setStatus(subDigest, "disabled")
+	}
+	if composeProject == "" || store == nil {
+		return
+	}
+	go func() {
+		mu := lockForSubject(subDigest)
+		mu.Lock()
+		defer mu.Unlock()
+		// Re-check DB status so we don't stop an instance that was just re-enabled.
+		if rec, ok, err := store.getBySubDigest(subDigest); err == nil && ok && rec.Status != "disabled" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := stopBackendFn(ctx, composeProject); err != nil {
+			log.Printf("stop disabled instance %s: %v", composeProject, err)
+		}
+	}()
+}
+
+func resolveInstanceByHost(reqHost string) (instanceRecord, bool) {
+	if store != nil {
+		if rec, ok, err := store.getByHost(reqHost); err == nil && ok {
+			return rec, true
+		}
+		return instanceRecord{}, false
+	}
+	if reqHost == host && host != "" {
+		return instanceRecord{
+			RoamHost:   host,
+			BridgeMode: "legacy",
+			Status:     "active",
+		}, true
+	}
+	return instanceRecord{}, false
+}
+
+func allowedWorkspaceDNS(dnsName string) bool {
+	if store != nil {
+		if _, ok, err := store.getByDNS(dnsName); err == nil && ok {
+			return true
+		}
+	}
+	defaultName, _, err := net.SplitHostPort(host)
+	return err == nil && defaultName != "" && strings.EqualFold(dnsName, defaultName)
+}
+
+func workspaceCSPOrigin() string {
+	name, port, err := net.SplitHostPort(host)
+	if err != nil || name == "" || port == "" {
+		return "https://" + host
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".local") {
+		return fmt.Sprintf("https://*.local:%s", port)
+	}
+	if idx := strings.IndexByte(lower, '.'); idx > 0 {
+		return fmt.Sprintf("https://*%s:%s", lower[idx:], port)
+	}
+	return "https://" + host
 }
 
 type grant struct {
@@ -143,21 +412,35 @@ type credentials struct {
 	Expires int64  `json:"expires_in"`
 }
 
-func obtain(form url.Values) (credentials, bool) {
+func obtain(form url.Values, expectedSub string) (credentials, userInfoResult, bool) {
 	form.Set("client_id", clientID)
 	res, err := vos.PostForm(api+"/token", form)
 	if err != nil {
-		return credentials{}, false
+		return credentials{}, userInfoResult{}, false
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusBadRequest {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&errBody)
+		disabled := errBody.Error == "invalid_grant" || res.StatusCode == http.StatusForbidden
+		return credentials{}, userInfoResult{Disabled: disabled}, false
+	}
 	var c credentials
-	ok := res.StatusCode == 200 && json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&c) == nil &&
-		c.Expires > 0 && c.Expires <= 86400 && c.Refresh != "" && authorized(c.Access)
-	return c, ok
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&c) != nil ||
+		c.Expires <= 0 || c.Expires > 86400 || c.Refresh == "" {
+		return credentials{}, userInfoResult{}, false
+	}
+	info, ok := authorizedFor(c.Access, expectedSub)
+	return c, info, ok
 }
 
 type lease struct {
 	id, handle string
+	sub        string
+	subDigest  string
+	instance   instanceRecord
 	credentials
 	until, refreshAt time.Time
 	refreshing       bool
@@ -182,20 +465,31 @@ func (l *lease) update(c credentials, now time.Time) {
 	l.refreshAt = now.Add(ttl - min(ttl/2, 2*time.Minute))
 	l.until = now.Add(min(leaseTTL, ttl))
 }
-func (s *registry) start(c credentials) (string, string) {
+
+func (s *registry) start(c credentials, sub string, inst instanceRecord) (string, string) {
 	s.Lock()
 	defer s.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &lease{id: rand.Text(), handle: rand.Text(), ctx: ctx, cancel: cancel}
+	l := &lease{
+		id:        rand.Text(),
+		handle:    rand.Text(),
+		sub:       sub,
+		subDigest: digestSub(sub),
+		instance:  inst,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
 	l.update(c, time.Now())
 	s.byID[l.id], s.byHandle[l.handle] = l, l
 	return l.id, l.handle
 }
+
 func (s *registry) removeLocked(l *lease) {
 	delete(s.byID, l.id)
 	delete(s.byHandle, l.handle)
 	l.cancel()
 }
+
 func (s *registry) leave(handle string) {
 	s.Lock()
 	defer s.Unlock()
@@ -203,6 +497,17 @@ func (s *registry) leave(handle string) {
 		s.removeLocked(l)
 	}
 }
+
+func (s *registry) revokeSubject(subDigest string) {
+	s.Lock()
+	defer s.Unlock()
+	for _, l := range s.byID {
+		if l.subDigest == subDigest {
+			s.removeLocked(l)
+		}
+	}
+}
+
 func (s *registry) prune() {
 	s.Lock()
 	defer s.Unlock()
@@ -212,13 +517,23 @@ func (s *registry) prune() {
 		}
 	}
 }
-func (s *registry) current(id string) (string, context.Context) {
+
+func (s *registry) currentLease(id string) (*lease, string, context.Context) {
 	s.Lock()
 	defer s.Unlock()
 	if l := s.byID[id]; l != nil && time.Now().Before(l.until) {
-		return l.Access, l.ctx
+		return l, l.Access, l.ctx
 	}
-	return "", nil
+	return nil, "", nil
+}
+
+func (s *registry) byHandleLease(handle string) (*lease, string, context.Context) {
+	s.Lock()
+	defer s.Unlock()
+	if l := s.byHandle[handle]; l != nil && time.Now().Before(l.until) {
+		return l, l.Access, l.ctx
+	}
+	return nil, "", nil
 }
 
 func (s *registry) renew(handle string, subject string) (bool, bool) {
@@ -228,31 +543,39 @@ func (s *registry) renew(handle string, subject string) (bool, bool) {
 		s.Unlock()
 		return false, false
 	}
-	if !owner(subject) {
+	if subject == "" || (l.sub != "" && subject != l.sub) {
 		s.removeLocked(l)
 		s.Unlock()
 		return false, false
 	}
 	l.refreshing = true
 	c := l.credentials
+	expectedSub := l.sub
+	subDigest := l.subDigest
+	composeProject := l.instance.ComposeProject
 	now := time.Now()
 	rotate := !now.Before(l.refreshAt)
 	s.Unlock()
+
 	var ok bool
+	var info userInfoResult
 	if rotate {
-		c, ok = obtain(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {c.Refresh}})
+		c, info, ok = obtain(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {c.Refresh}}, expectedSub)
 	} else {
-		ok = authorized(c.Access)
+		info, ok = authorizedFor(c.Access, expectedSub)
 	}
 	s.Lock()
-	defer s.Unlock()
-	// A simultaneous logout or expired heartbeat must win over a late token response.
 	if s.byHandle[handle] != l {
+		s.Unlock()
 		return false, false
 	}
 	l.refreshing = false
 	if !ok || !time.Now().Before(l.until) {
 		s.removeLocked(l)
+		s.Unlock()
+		if info.Disabled {
+			handleAccountDisabled(subDigest, composeProject)
+		}
 		return false, false
 	}
 	if rotate {
@@ -260,6 +583,7 @@ func (s *registry) renew(handle string, subject string) (bool, bool) {
 	} else {
 		l.until = now.Add(leaseTTL)
 	}
+	s.Unlock()
 	return true, rotate
 }
 
@@ -274,9 +598,10 @@ func (v *vault) prune() {
 }
 
 func portal(w http.ResponseWriter, r *http.Request) {
+	cspTarget := workspaceCSPOrigin()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'self'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self' https://"+host+"; frame-src https://"+host+"; form-action https://"+host)
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'self'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self' "+cspTarget+"; frame-src "+cspTarget+"; form-action "+cspTarget)
 	switch r.Method + " " + r.URL.Path {
 	case "GET " + base + "certificate-ready":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -325,47 +650,61 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		var data struct {
 			Code, Verifier, Sub string
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&data) != nil || data.Code == "" || len(data.Verifier) < 43 {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&data) != nil || data.Code == "" || len(data.Verifier) < 43 || data.Sub == "" {
 			w.WriteHeader(400)
 			return
 		}
-		if !owner(data.Sub) {
+		auth, info, ok := obtain(url.Values{"grant_type": {"authorization_code"}, "redirect_uri": {"https://app.vos-platform.internal/callback"}, "code": {data.Code}, "code_verifier": {data.Verifier}}, data.Sub)
+		if !ok {
+			if info.Disabled {
+				if store != nil {
+					if rec, exists, _ := store.getBySubDigest(digestSub(data.Sub)); exists {
+						handleAccountDisabled(rec.SubDigest, rec.ComposeProject)
+					}
+				}
+			}
 			w.WriteHeader(403)
 			return
 		}
-		auth, ok := obtain(url.Values{"grant_type": {"authorization_code"}, "redirect_uri": {"https://app.vos-platform.internal/callback"}, "code": {data.Code}, "code_verifier": {data.Verifier}})
-		if !ok {
-			w.WriteHeader(403)
+		inst, err := ensureUserInstance(r.Context(), info.Sub)
+		if err != nil {
+			log.Printf("ensure instance failed: %v", err)
+			w.WriteHeader(503)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		id, handle := sessions.start(auth)
-		json.NewEncoder(w).Encode(map[string]string{"ticket": tickets.put(id, 30*time.Second), "handle": handle})
+		id, handle := sessions.start(auth, info.Sub, inst)
+		json.NewEncoder(w).Encode(map[string]string{
+			"ticket":    tickets.put(id, 30*time.Second),
+			"handle":    handle,
+			"roam_host": inst.RoamHost,
+		})
 	default:
 		http.NotFound(w, r)
 	}
 }
 
 // Each window can release its own grant without overwriting another window's
-// cookie. All live grants on this pilot are for the same pre-bound subject.
-func (v *registry) active(r *http.Request) (string, string) {
+// cookie. Strictly match the target workspace host to enforce cross-user isolation.
+func (s *registry) activeForHost(r *http.Request, targetHost string) (*lease, string, context.Context) {
 	cookies := r.Cookies()
 	for i := len(cookies) - 1; i >= 0; i-- {
 		c := cookies[i]
 		if strings.HasPrefix(c.Name, gate+"-") {
-			if token, _ := v.current(c.Value); token != "" {
-				return c.Value, token
+			if l, token, ctx := s.currentLease(c.Value); token != "" && strings.EqualFold(l.instance.RoamHost, targetHost) {
+				return l, token, ctx
 			}
 		}
 	}
-	return "", ""
+	return nil, "", nil
 }
 
 func workspace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Limit framing even if an instance omits its own CSP. Keep upstream policies intact.
 	w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
-	if r.Host != host || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, strings.Split(host, ":")[0]) {
+	inst, known := resolveInstanceByHost(r.Host)
+	if !known || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, inst.dnsName()) {
 		w.WriteHeader(421)
 		return
 	}
@@ -394,12 +733,19 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		id := tickets.get(r.PostFormValue("ticket"), true)
-		token, _ := sessions.current(id)
-		if !authorized(token) {
+		l, token, _ := sessions.currentLease(id)
+		if l == nil || !strings.EqualFold(l.instance.RoamHost, inst.RoamHost) || l.instance.ComposeProject != inst.ComposeProject {
 			w.WriteHeader(403)
 			return
 		}
-		res, err := control.Post("http://instance/login", "text/plain", nil)
+		if info, ok := authorizedFor(token, l.sub); !ok {
+			if info.Disabled {
+				handleAccountDisabled(l.subDigest, l.instance.ComposeProject)
+			}
+			w.WriteHeader(403)
+			return
+		}
+		res, err := controlClientFor(inst, 18*time.Second).Post("http://instance/login", "text/plain", nil)
 		if err != nil {
 			w.WriteHeader(503)
 			return
@@ -410,23 +756,23 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
-		if _, active := sessions.current(id); active == nil {
+		if _, _, active := sessions.currentLease(id); active == nil {
 			w.WriteHeader(401)
 			return
 		}
 		for _, cookie := range r.Cookies() {
 			if strings.HasPrefix(cookie.Name, gate+"-") {
-				if _, live := sessions.current(cookie.Value); live == nil {
+				if _, _, live := sessions.currentLease(cookie.Value); live == nil {
 					http.SetCookie(w, &http.Cookie{Name: cookie.Name, MaxAge: -1, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode, Partitioned: true})
 				}
 			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: gate + "-" + rand.Text(), Value: id, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode, Partitioned: true})
-		w.Header().Set("Location", "https://"+host+string(path))
+		w.Header().Set("Location", "https://"+inst.RoamHost+string(path))
 		w.WriteHeader(303)
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && o != "https://"+host {
+	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, "https://"+inst.RoamHost) {
 		w.WriteHeader(403)
 		return
 	}
@@ -449,8 +795,8 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		w.Write(publicWorker)
 		return
 	}
-	id, token := sessions.active(r)
-	if token == "" {
+	l, token, lifetime := sessions.activeForHost(r, inst.RoamHost)
+	if token == "" || l == nil || lifetime == nil {
 		if r.Method == "GET" && r.URL.Path == "/" && r.Header.Get("Sec-Fetch-Dest") == "document" {
 			http.Redirect(w, r, platform+base+"standalone", http.StatusSeeOther)
 			return
@@ -468,13 +814,11 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
-	if !authorized(token) {
+	if info, ok := authorizedFor(token, l.sub); !ok {
+		if info.Disabled {
+			handleAccountDisabled(l.subDigest, l.instance.ComposeProject)
+		}
 		w.WriteHeader(403)
-		return
-	}
-	_, lifetime := sessions.current(id)
-	if lifetime == nil {
-		w.WriteHeader(401)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -483,10 +827,14 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	if r.Header.Get("Upgrade") != "" {
-		if r.Header.Get("Origin") != "https://"+host {
+		if !strings.EqualFold(r.Header.Get("Origin"), "https://"+inst.RoamHost) {
 			w.WriteHeader(403)
 			return
 		}
+		leaseID := l.id
+		expectedSub := l.sub
+		subDigest := l.subDigest
+		composeProject := l.instance.ComposeProject
 		go func() {
 			t := time.NewTicker(15 * time.Second)
 			defer t.Stop()
@@ -495,8 +843,11 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					current, _ := sessions.current(id)
-					if !authorized(current) {
+					_, current, _ := sessions.currentLease(leaseID)
+					if info, ok := authorizedFor(current, expectedSub); !ok {
+						if info.Disabled {
+							handleAccountDisabled(subDigest, composeProject)
+						}
 						cancel()
 						return
 					}
@@ -504,62 +855,37 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	proxy.ServeHTTP(w, r)
+	proxyFor(inst).ServeHTTP(w, r)
 }
 
-// The lab key lives only in memory. Renew its leaf without invalidating the
-// isolated browser's public-key pin. A mounted pair is reloaded on each handshake.
-func workspaceCertificate() func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	name, _, err := net.SplitHostPort(host)
-	if err != nil || name == "" {
-		log.Fatal("invalid workspace host")
-	}
-	dir := os.Getenv("ROAM_TLS_DIR")
-	var mu sync.Mutex
-	var current *tls.Certificate
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		log.Fatal(err)
-	}
-	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if !strings.EqualFold(hello.ServerName, name) {
-			return nil, fmt.Errorf("unexpected workspace SNI")
-		}
-		if dir != "" {
-			pair, err := tls.LoadX509KeyPair(dir+"/tls.crt", dir+"/tls.key")
-			if err != nil {
-				return nil, err
-			}
-			leaf, err := x509.ParseCertificate(pair.Certificate[0])
-			now := time.Now()
-			if err != nil || leaf.VerifyHostname(name) != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-				return nil, fmt.Errorf("invalid workspace certificate")
-			}
-			return &pair, nil
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		now := time.Now()
-		if current != nil && now.Add(24*time.Hour).Before(current.Leaf.NotAfter) {
-			return current, nil
-		}
-		tmpl := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{name}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(7 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-		if err != nil {
-			return nil, err
-		}
-		current = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: tmpl}
-		return current, nil
-	}
-}
 func main() {
+	stateDir := envOr("GATEWAY_STATE_DIR", "/state")
+	s, err := openStore(stateDir)
+	if err != nil {
+		log.Fatalf("persistent storage unavailable: %v", err)
+	}
+	store = s
+	if err := store.seedLegacyOwner(os.Getenv("OWNER_DIGEST"), host); err != nil {
+		log.Fatalf("seed legacy owner: %v", err)
+	}
+	tm, err := newTLSManager(stateDir, os.Getenv("ROAM_TLS_DIR"))
+	if err != nil {
+		log.Fatalf("init tls: %v", err)
+	}
+	tlsMgr = tm
+
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			tickets.prune()
 			sessions.prune()
 		}
 	}()
-	s := &http.Server{Addr: ":8443", Handler: http.HandlerFunc(workspace), ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{GetCertificate: workspaceCertificate(), MinVersion: tls.VersionTLS12}}
-	go func() { log.Fatal(s.ListenAndServeTLS("", "")) }()
+	srv := &http.Server{
+		Addr:              ":8443",
+		Handler:           http.HandlerFunc(workspace),
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig:         &tls.Config{GetCertificate: tlsMgr.getCertificate(allowedWorkspaceDNS), MinVersion: tls.VersionTLS12},
+	}
+	go func() { log.Fatal(srv.ListenAndServeTLS("", "")) }()
 	log.Fatal((&http.Server{Addr: ":8080", Handler: http.HandlerFunc(portal), ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
 }

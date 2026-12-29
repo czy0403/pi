@@ -13,9 +13,22 @@ import (
 	"time"
 )
 
-var schedulerLock sync.Mutex
+var (
+	schedulerLocksMu sync.Mutex
+	schedulerLocks   = make(map[string]*sync.Mutex)
+)
 var uuidPattern = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
-var settingsClient = &http.Client{Transport: socket("control"), Timeout: 40 * time.Second, CheckRedirect: vos.CheckRedirect}
+
+func schedulerLockFor(key string) *sync.Mutex {
+	schedulerLocksMu.Lock()
+	defer schedulerLocksMu.Unlock()
+	m := schedulerLocks[key]
+	if m == nil {
+		m = &sync.Mutex{}
+		schedulerLocks[key] = m
+	}
+	return m
+}
 
 type bindingView struct {
 	Available bool   `json:"available"`
@@ -63,11 +76,12 @@ func schedulerAppState(token string) string {
 	return "unavailable"
 }
 
-func instanceAction(data map[string]string) (bindingView, error) {
+func instanceAction(inst instanceRecord, data map[string]string) (bindingView, error) {
 	var state bindingView
 	data["kind"] = "scheduler"
 	body, _ := json.Marshal(data)
-	res, err := settingsClient.Post("http://instance/scheduler", "application/json", bytes.NewReader(body))
+	client := controlClientFor(inst, 40*time.Second)
+	res, err := client.Post("http://instance/scheduler", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return state, err
 	}
@@ -122,21 +136,28 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2048)
 	handle := r.PostFormValue("handle")
-	sessions.Lock()
-	l := sessions.byHandle[handle]
-	sessions.Unlock()
+	l, _, _ := sessions.byHandleLease(handle)
 	if l == nil {
 		w.WriteHeader(401)
 		return
 	}
-	schedulerLock.Lock()
-	defer schedulerLock.Unlock()
-	token, lifetime := sessions.current(l.id)
-	if lifetime == nil || !authorized(token) {
+	mu := schedulerLockFor(l.subDigest)
+	mu.Lock()
+	defer mu.Unlock()
+	l, token, lifetime := sessions.currentLease(l.id)
+	if l == nil || lifetime == nil {
 		w.WriteHeader(401)
 		return
 	}
-	state, err := instanceAction(map[string]string{"action": "status"})
+	if info, ok := authorizedFor(token, l.sub); !ok {
+		if info.Disabled {
+			handleAccountDisabled(l.subDigest, l.instance.ComposeProject)
+		}
+		w.WriteHeader(401)
+		return
+	}
+	inst := l.instance
+	state, err := instanceAction(inst, map[string]string{"action": "status"})
 	if err != nil {
 		w.WriteHeader(503)
 		return
@@ -183,7 +204,7 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(401)
 				return
 			}
-			state, err = instanceAction(map[string]string{"action": "bind", "key": created.Secret, "managed": created.Key.ID, "previous": old, "expires": created.Key.Expires})
+			state, err = instanceAction(inst, map[string]string{"action": "bind", "key": created.Secret, "managed": created.Key.ID, "previous": old, "expires": created.Key.Expires})
 			if err != nil {
 				keyAction(token, "DELETE", "/"+created.Key.ID, nil)
 				w.WriteHeader(502)
@@ -198,7 +219,7 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(502)
 				return
 			}
-			state, err = instanceAction(map[string]string{"action": "unbind", "previous": old})
+			state, err = instanceAction(inst, map[string]string{"action": "unbind", "previous": old})
 			if err != nil {
 				w.WriteHeader(502)
 				return

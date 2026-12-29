@@ -1,0 +1,153 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestProvisionerEnsureDeduplicatesConcurrentRequests(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "access-token")
+	if err := os.WriteFile(tokPath, []byte("test-app-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var deployed atomic.Bool
+	var deployCount atomic.Int32
+	vosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-app-token" {
+			w.WriteHeader(401)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1000/app/projects/status":
+			if !deployed.Load() {
+				json.NewEncoder(w).Encode(map[string]any{"code": 10226, "msg": "not found"})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"instance": map[string]any{"app_id": appID, "state": "deployed"},
+					"runtime": map[string]any{
+						"aggregate_state": "running",
+						"containers":      []map[string]any{{"state": "running", "health": "healthy"}},
+					},
+				},
+			})
+		case "/v1000/app/projects/deploy_async":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode deploy: %v", err)
+			}
+			if body["app_id"] != appID || body["project_name"] != projectTemplate {
+				t.Errorf("unexpected deploy target: %+v", body)
+			}
+			deployCount.Add(1)
+			time.Sleep(40 * time.Millisecond)
+			deployed.Store(true)
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"task_id": "t-1", "state": "running"}})
+		case "/v1000/async-task/get":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"status": "Completed"}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer vosSrv.Close()
+
+	p := newProvisioner(vosSrv.URL, tokPath)
+	p.pollWait = 5 * time.Millisecond
+	h := p.handler()
+
+	project := "vr-0123456789abcdef01234567"
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	for range 4 {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/ensure", bytes.NewBufferString(`{"project":"`+project+`","roam_host":"m112-01234567-roam.local:1180","platform_host":"192.168.1.35:1180"}`))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code == 200 {
+				okCount.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if okCount.Load() != 4 {
+		t.Fatalf("expected all 4 concurrent ensures to succeed, got %d", okCount.Load())
+	}
+	if deployCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 deploy call, got %d", deployCount.Load())
+	}
+}
+
+func TestProvisionerStopPreservesVolumesAndRejectsBadNames(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "access-token")
+	if err := os.WriteFile(tokPath, []byte("tok-1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotRemoveVolumes any
+	var gotToken string
+	var removed atomic.Bool
+	vosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/v1000/app/projects/remove_async":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			gotRemoveVolumes = body["remove_volumes"]
+			removed.Store(true)
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"task_id": "t-rm"}})
+		case "/v1000/app/projects/status":
+			if removed.Load() {
+				json.NewEncoder(w).Encode(map[string]any{"code": 10226, "msg": "not found"})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"instance": map[string]any{"app_id": appID, "state": "removing"},
+				"runtime":  map[string]any{"aggregate_state": "absent"},
+			}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer vosSrv.Close()
+
+	p := newProvisioner(vosSrv.URL, tokPath)
+	p.pollWait = 5 * time.Millisecond
+	h := p.handler()
+
+	// Reject arbitrary project names.
+	for _, bad := range []string{"vos-app-foo", "vr-short", "../etc", "other-0123456789abcdef01234567"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/stop", bytes.NewBufferString(`{"project":"`+bad+`"}`)))
+		if w.Code != 400 {
+			t.Fatalf("expected 400 for %q, got %d", bad, w.Code)
+		}
+	}
+
+	// Rotate token on disk and confirm fresh read + remove_volumes=false.
+	if err := os.WriteFile(tokPath, []byte("tok-rotated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/stop", bytes.NewBufferString(`{"project":"vr-abcdef0123456789abcdef01"}`)))
+	if w.Code != 200 {
+		t.Fatalf("stop failed: %d", w.Code)
+	}
+	if gotRemoveVolumes != false {
+		t.Fatalf("remove_volumes must be false, got %v", gotRemoveVolumes)
+	}
+	if gotToken != "Bearer tok-rotated" {
+		t.Fatalf("token was not re-read on rotation: %q", gotToken)
+	}
+}
