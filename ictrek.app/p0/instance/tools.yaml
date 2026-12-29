@@ -1,0 +1,31 @@
+{
+ "architectures": ["arm64", "amd64"],
+ "required": true,
+ "userUpgrade": false,
+ "install": {"Debian":"apt-get","node-image":"base","npm":"npm install -g","PyPI":"pip install"},
+ "tools": [
+  {"name":"bash","package":"bash","category":"系统","purpose":"Shell","license":"GPL-3.0+","homepage":"https://gnu.org/software/bash","repository":"https://git.savannah.gnu.org/git/bash.git","source":"Debian","policy":"system","path":"/usr/bin/bash","probe":"--version"},
+  {"name":"curl","package":"curl","category":"系统","purpose":"HTTP客户端","license":"curl","homepage":"https://curl.se","repository":"https://github.com/curl/curl","source":"Debian","policy":"system","path":"/usr/bin/curl","probe":"--version"},
+  {"name":"wget","package":"wget","category":"系统","purpose":"下载","license":"GPL-3.0+","homepage":"https://gnu.org/software/wget","repository":"https://git.savannah.gnu.org/git/wget.git","source":"Debian","policy":"system","path":"/usr/bin/wget","probe":"--version"},
+  {"name":"jq","package":"jq","category":"系统","purpose":"JSON处理","license":"MIT","homepage":"https://jqlang.org","repository":"https://github.com/jqlang/jq","source":"Debian","policy":"system","path":"/usr/bin/jq","probe":"--version"},
+  {"name":"git","package":"git","category":"开发","purpose":"版本控制","license":"GPL-2.0","homepage":"https://git-scm.com","repository":"https://github.com/git/git","source":"Debian","policy":"system","path":"/usr/bin/git","probe":"--version"},
+  {"name":"git-lfs","package":"git-lfs","category":"开发","purpose":"大文件","license":"MIT","homepage":"https://git-lfs.com","repository":"https://github.com/git-lfs/git-lfs","source":"Debian","policy":"system","path":"/usr/bin/git-lfs","probe":"--version"},
+  {"name":"gh","package":"gh","category":"开发","purpose":"GitHub操作","license":"MIT","homepage":"https://cli.github.com","repository":"https://github.com/cli/cli","source":"Debian","policy":"2.23.0","path":"/usr/bin/gh","probe":"--version"},
+  {"name":"ssh","package":"openssh-client","category":"开发","purpose":"远程终端","license":"BSD-style","homepage":"https://openssh.com","repository":"https://github.com/openssh/openssh-portable","source":"Debian","policy":"system","path":"/usr/bin/ssh","probe":"-V"},
+  {"name":"rg","package":"ripgrep","category":"搜索","purpose":"内容搜索","license":"MIT/Unlicense","homepage":"https://github.com/BurntSushi/ripgrep","repository":"https://github.com/BurntSushi/ripgrep","source":"Debian","policy":"system","path":"/usr/bin/rg","probe":"--version"},
+  {"name":"fd","package":"fd-find","category":"搜索","purpose":"文件搜索","license":"MIT/Apache-2.0","homepage":"https://github.com/sharkdp/fd","repository":"https://github.com/sharkdp/fd","source":"Debian","policy":"system","path":"/usr/local/bin/fd","probe":"--version"},
+  {"name":"find","package":"findutils","category":"搜索","purpose":"文件搜索","license":"GPL-3.0+","homepage":"https://gnu.org/software/findutils","repository":"https://git.savannah.gnu.org/git/findutils.git","source":"Debian","policy":"system","path":"/usr/bin/find","probe":"--version"},
+  {"name":"node","package":"node","category":"JavaScript","purpose":"JavaScript运行时","license":"MIT","homepage":"https://nodejs.org","repository":"https://github.com/nodejs/node","source":"node-image","policy":"26.x","path":"/usr/local/bin/node","probe":"--version"},
+  {"name":"npm","package":"npm","category":"JavaScript","purpose":"包管理","license":"Artistic-2.0","homepage":"https://npmjs.com","repository":"https://github.com/npm/cli","source":"node-image","policy":"system","path":"/usr/local/bin/npm","probe":"--version"},
+  {"name":"pnpm","package":"pnpm","category":"JavaScript","purpose":"包管理","license":"MIT","homepage":"https://pnpm.io","repository":"https://github.com/pnpm/pnpm","source":"npm","policy":"10.20.0","path":"/usr/local/bin/pnpm","probe":"--version"},
+  {"name":"python3","package":"python3","category":"Python","purpose":"Python运行时","license":"PSF-2.0","homepage":"https://python.org","repository":"https://github.com/python/cpython","source":"Debian","policy":"3.11.x","path":"/usr/bin/python3","probe":"--version"},
+  {"name":"pip","package":"python3-pip","category":"Python","purpose":"包管理","license":"MIT","homepage":"https://pip.pypa.io","repository":"https://github.com/pypa/pip","source":"Debian","policy":"system","path":"/usr/bin/pip","probe":"--version"},
+  {"name":"uv","package":"uv","category":"Python","purpose":"环境管理","license":"MIT/Apache-2.0","homepage":"https://docs.astral.sh/uv","repository":"https://github.com/astral-sh/uv","source":"PyPI","policy":"0.9.5","path":"/usr/local/bin/uv","probe":"--version"},
+  {"name":"gcc","package":"gcc","category":"编译","purpose":"C编译","license":"GPL-3.0+","homepage":"https://gcc.gnu.org","repository":"https://gcc.gnu.org/git/gcc.git","source":"Debian","policy":"system","path":"/usr/bin/gcc","probe":"--version"},
+  {"name":"g++","package":"g++","category":"编译","purpose":"C++编译","license":"GPL-3.0+","homepage":"https://gcc.gnu.org","repository":"https://gcc.gnu.org/git/gcc.git","source":"Debian","policy":"system","path":"/usr/bin/g++","probe":"--version"},
+  {"name":"make","package":"make","category":"编译","purpose":"构建","license":"GPL-3.0+","homepage":"https://gnu.org/software/make","repository":"https://git.savannah.gnu.org/git/make.git","source":"Debian","policy":"system","path":"/usr/bin/make","probe":"--version"},
+  {"name":"zip","package":"zip","category":"归档","purpose":"压缩","license":"Info-ZIP","homepage":"https://infozip.sourceforge.net","repository":"https://sources.debian.org/src/zip","source":"Debian","policy":"system","path":"/usr/bin/zip","probe":"-v"},
+  {"name":"unzip","package":"unzip","category":"归档","purpose":"解压","license":"Info-ZIP","homepage":"https://infozip.sourceforge.net","repository":"https://sources.debian.org/src/unzip","source":"Debian","policy":"system","path":"/usr/bin/unzip","probe":"-v"},
+  {"name":"tar","package":"tar","category":"归档","purpose":"归档","license":"GPL-3.0+","homepage":"https://gnu.org/software/tar","repository":"https://git.savannah.gnu.org/git/tar.git","source":"Debian","policy":"system","path":"/usr/bin/tar","probe":"--version"}
+ ]
+}

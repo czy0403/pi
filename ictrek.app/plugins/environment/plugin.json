@@ -1,0 +1,8 @@
+{
+	"version": "0.1.0",
+	"name": "ictrek.environment",
+	"title": "Development environment",
+	"description": "Development environment for Vi Roam",
+	"icon": "settings",
+	"requires": []
+}
