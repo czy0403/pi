@@ -8,12 +8,17 @@ pins=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes tc35 "bash -se -- $lan"
 set -o pipefail
 lan=$1
 ip -o -4 addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$lan" >/dev/null
-for pair in "127.0.0.1:1180 $lan" "$lan:1180 m112-roam.local"; do
-  openssl s_client -connect "${pair% *}" -servername "${pair#* }" </dev/null 2>/dev/null |
+{
+  openssl s_client -connect "127.0.0.1:1180" -servername "$lan" </dev/null 2>/dev/null |
     openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
     openssl dgst -sha256 -binary | openssl base64 -A
   echo
-done | paste -sd, -
+  openssl s_client -showcerts -connect "$lan:1180" -servername m112-roam.local </dev/null 2>/dev/null |
+    awk '/BEGIN CERTIFICATE/{buf=""; in_cert=1} in_cert{buf=buf $0 "\n"} /END CERTIFICATE/{last=buf; in_cert=0} END{printf "%s", last}' |
+    openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
+    openssl dgst -sha256 -binary | openssl base64 -A
+  echo
+} | paste -sd, -
 REMOTE
 )
 [[ $pins =~ ^[a-zA-Z0-9+/]{43}=,[a-zA-Z0-9+/]{43}=$ ]]

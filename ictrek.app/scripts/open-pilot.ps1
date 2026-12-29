@@ -9,14 +9,17 @@ if ($LASTEXITCODE -ne 0 -or $config -notcontains "hostname $lan" -or $config -no
 }
 $probe = @'
 set -euo pipefail
-for name in 192.168.1.35 m112-roam.local; do
-  openssl s_client -connect 192.168.1.35:1180 -servername "$name" </dev/null 2>/dev/null |
-    openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
-    openssl dgst -sha256 -binary | openssl base64 -A
-  echo
-done
+openssl s_client -connect 192.168.1.35:1180 -servername 192.168.1.35 </dev/null 2>/dev/null |
+  openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
+  openssl dgst -sha256 -binary | openssl base64 -A
+echo
+openssl s_client -showcerts -connect 192.168.1.35:1180 -servername m112-roam.local </dev/null 2>/dev/null |
+  awk '/BEGIN CERTIFICATE/{buf=""; in_cert=1} in_cert{buf=buf $0 "\n"} /END CERTIFICATE/{last=buf; in_cert=0} END{printf "%s", last}' |
+  openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
+  openssl dgst -sha256 -binary | openssl base64 -A
+echo
 '@
-$pins = $probe.Replace("`r", '') | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes tc35 'tr -d "\015" | bash -se'
+$pins = $probe.Replace("`r", '') | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes tc35 "sed 's/\r$//' | bash -se"
 if ($LASTEXITCODE -ne 0 -or $pins.Count -ne 2 -or $pins[0] -ceq $pins[1] -or
     ($pins -notmatch '^[a-zA-Z0-9+/]{43}=$')) {
     throw 'Cannot verify both 1180 endpoints. Check the SSH host key and Vi Roam routing.'

@@ -1,6 +1,39 @@
 services:
+  provisioner:
+    image: ${GATEWAY_ARM_CPU_IMAGE}
+    pull_policy: missing
+    profiles: [arm-cpu]
+    entrypoint: ["/provisioner"]
+    user: "0:0"
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    environment:
+      VOS_PLATFORM_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}
+      VOS_CONTEXT_TOKEN_FILE: /var/lib/vos-context/access-token
+      PROVISIONER_SOCK: /prov/provisioner.sock
+      INSTANCES_DIR: /instances
+    volumes:
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
+      - ${VOS_APP_CONTEXT_PATH:-/nonexistent}:/var/lib/vos-context:ro
+      - provisioner:/prov
+      - type: bind
+        source: ${VOS_APP_STORAGE_PATH}/projects
+        target: /instances
+        bind:
+          create_host_path: false
+    networks: [vos_default]
+    labels:
+      - traefik.enable=false
   egress:
     image: ${GATEWAY_ARM_CPU_IMAGE}
+    pull_policy: missing
     profiles: [arm-cpu]
     entrypoint: ["/egress"]
     restart: unless-stopped
@@ -11,13 +44,24 @@ services:
       LAN_IP: __LAN_IP__
       NETWORK_LIMIT: ${VI_ROAM_NETWORK_LIMIT:-internet}
       INTERNAL_TARGETS: ${VI_ROAM_INTERNAL_TARGETS:-}
+      INSTANCES_DIR: /instances
     volumes:
-      - bridge:/bridge
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${VOS_APP_STORAGE_PATH}/projects
+        target: /instances
+        bind:
+          create_host_path: false
     networks: [vos_default]
     labels:
       - traefik.enable=false
   discovery:
     image: ${GATEWAY_ARM_CPU_IMAGE}
+    pull_policy: missing
     profiles: [arm-cpu]
     entrypoint: ["/mdns"]
     network_mode: host
@@ -28,10 +72,17 @@ services:
     environment:
       LAN_IP: __LAN_IP__
       ROAM_DNS: __ROAM_DNS__
+    volumes:
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
     labels:
       - traefik.enable=false
   gateway:
     image: ${GATEWAY_ARM_CPU_IMAGE}
+    pull_policy: missing
     profiles: [arm-cpu]
     restart: unless-stopped
     read_only: true
@@ -42,8 +93,26 @@ services:
       PLATFORM_HOST: __VOS_HOST__
       ROAM_HOST: __ROAM_HOST__
       OWNER_DIGEST: __OWNER__
+      GATEWAY_STATE_DIR: /state
+      INSTANCES_DIR: /instances
+      PROVISIONER_SOCK: /prov/provisioner.sock
     volumes:
-      - bridge:/bridge:ro
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
+      - provisioner:/prov
+      - type: bind
+        source: ${VOS_APP_STORAGE_PATH}/gateway
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VOS_APP_STORAGE_PATH}/projects
+        target: /instances
+        bind:
+          create_host_path: false
     networks:
       vos_default:
         aliases: [vi-roam-gateway]
@@ -51,7 +120,7 @@ services:
       - traefik.enable=true
       - traefik.docker.network=vos_default
       # Host-network Traefik obtains the current container IP from Docker.
-      - "traefik.tcp.routers.vi-roam-work.rule=HostSNI(`__ROAM_DNS__`)"
+      - 'traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^__ROAM_PREFIX__(-[a-f0-9]{8})?-roam\.local$$`)'
       - traefik.tcp.routers.vi-roam-work.entrypoints=web
       - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
       - traefik.tcp.routers.vi-roam-work.service=vi-roam-work
@@ -69,5 +138,4 @@ networks:
   vos_default:
     external: true
 volumes:
-  bridge:
-    name: __PROJECT__-bridge
+  provisioner: {}

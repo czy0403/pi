@@ -1,6 +1,7 @@
 services:
   roam:
     image: ${INSTANCE_ARM_CPU_IMAGE}
+    pull_policy: missing
     init: true
     restart: unless-stopped
     network_mode: none
@@ -10,10 +11,20 @@ services:
     mem_limit: 3g
     cpus: 2
     environment:
-      ROAM_HOST: __ROAM_HOST__
+      ROAM_HOST: ${ROAM_HOST:-__ROAM_HOST__}
+      PLATFORM_HOST: ${PLATFORM_HOST:-__VOS_HOST__}
     volumes:
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
       - home:/home/node
-      - bridge:/bridge
+      - type: bind
+        source: ${VOS_PROJECT_DATA_PATH}
+        target: /bridge
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:43127/"]
       interval: 15s
@@ -21,6 +32,3 @@ services:
       timeout: 5s
 volumes:
   home: {}
-  bridge:
-    external: true
-    name: ${VOS_PROJECT_COMPOSE_NAME}-bridge
