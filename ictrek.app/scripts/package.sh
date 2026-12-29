@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:?pass a pilot version}
 instance=${2:-$version}
-[[ $version =~ ^0\.1\.0-p0\.[1-9][0-9]*$ && $instance =~ ^0\.1\.0-p0\.[1-9][0-9]*$ ]]
+pilot='^0\.1\.0-p0\.[1-9][0-9]*(\.[1-9][0-9]*)?$'
+[[ $version =~ $pilot && $instance =~ $pilot ]]
 [[ $OWNER_DIGEST =~ ^[a-f0-9]{64}$ && $LAN_IP =~ ^[0-9.]+$ && $ROAM_DNS =~ ^[a-z0-9][a-z0-9-]{0,56}-roam\.local$ ]]
 project=vr-${OWNER_DIGEST:0:24}
 out=$(mktemp -d)
@@ -28,6 +29,9 @@ python3 - "$out/files" "$ROAM_DNS" <<'PY'
 import pathlib, sys, yaml
 root, dns = pathlib.Path(sys.argv[1]), sys.argv[2]
 gateway = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]["gateway"]
+egress = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]["egress"]
+assert egress["image"] == gateway["image"] and egress["entrypoint"] == ["/egress"]
+assert not egress.get("ports") and egress["cap_drop"] == ["ALL"] and egress["read_only"]
 discovery = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]["discovery"]
 assert discovery["image"] == gateway["image"] and discovery["entrypoint"] == ["/mdns"]
 assert discovery["environment"]["ROAM_DNS"] == dns and not discovery.get("volumes")

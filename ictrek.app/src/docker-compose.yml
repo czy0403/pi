@@ -1,4 +1,21 @@
 services:
+  egress:
+    image: ${GATEWAY_ARM_CPU_IMAGE}
+    profiles: [arm-cpu]
+    entrypoint: ["/egress"]
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      LAN_IP: __LAN_IP__
+      NETWORK_LIMIT: ${VI_ROAM_NETWORK_LIMIT:-internet}
+      INTERNAL_TARGETS: ${VI_ROAM_INTERNAL_TARGETS:-}
+    volumes:
+      - bridge:/bridge
+    networks: [vos_default]
+    labels:
+      - traefik.enable=false
   discovery:
     image: ${GATEWAY_ARM_CPU_IMAGE}
     profiles: [arm-cpu]

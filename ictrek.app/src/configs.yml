@@ -1,1 +1,12 @@
-configs: []
+configs:
+  - name: VI_ROAM_NETWORK_LIMIT
+    type: string
+    title: {zh-CN: 实例联网权限上限, en: Instance network limit, zh-TW: 執行個體網路權限}
+    description: {zh-CN: 互联网、授权内网或仅本机模型服务, en: Public internet, zh-TW: 網際網路、授權內網或僅本機模型服務}
+    enum: [internet, internal, isolated]
+    default: internet
+  - name: VI_ROAM_INTERNAL_TARGETS
+    type: string
+    title: {zh-CN: 授权内网目标, en: Allowed internal targets, zh-TW: 授權內網目標}
+    description: {zh-CN: 逗号分隔的私有 IPv4 地址和端口, en: "Comma-separated private IPv4:port pairs", zh-TW: 逗號分隔的私有 IPv4 位址和連接埠}
+    default: ""
