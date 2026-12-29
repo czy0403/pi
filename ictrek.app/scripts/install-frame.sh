@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 container="vr-${OWNER_DIGEST:0:24}-roam-1"
 test "$(docker inspect -f '{{.Config.User}}' "$container")" = node
 test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container")" = none
-test "$(docker inspect -f '{{.Config.Image}}' "$container")" = vi-roam:0.1.0-p0.1
+[[ $(docker inspect -f '{{.Config.Image}}' "$container") =~ ^vi-roam:0\.1\.0-p0\.(1|5)$ ]]
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cp plugins/vos-frame/{*.json,plugin.ts,README.md} "$dir/"

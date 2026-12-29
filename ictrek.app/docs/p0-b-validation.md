@@ -27,6 +27,31 @@
 - **多账号隔离未验证**。只用了一个获准账号，没有使用设备上的其他业务或 QA 账号。未测切换、禁用、同名重建、跨实例预览、首次并发部署或平台注销后的所有旧连接。退出工作台只释放对应授权，连接按 15 秒周期复核。同一浏览器的窗口共享同一分区，不能用来隔离不同用户。测试用独立临时浏览器。
 - 未测 WebKit、移动端、VOS Desktop、模型、外部文件、SSH、升级中的任务、断电恢复。测试证书为进程启动时生成，有效期 7 天，仅用于本轮验证。
 
+## 401 与 1180 补查
+
+本地 Pi main 8c09363805，排查开始时工作树干净。tc35 只读检查时 Gateway p0.4 运行中，实例 p0.1 healthy。未升级、未使用账号、未通过外部隧道登录。以下浏览器实验仅验证 Cookie 行为。
+
+### Service Worker 注册
+
+Gateway 的 workspace 在 sessions.active 找不到有效授权时返回 401，平台复核失败则返回 403。授权 Cookie 使用随机名称、Secure、HttpOnly、SameSite=None、Partitioned 和 Path=/。当前平台使用设备 IP，工作台使用 roam-p0.test，两者跨站。独立窗口也把表单提交给 work iframe，仍然跨站。
+
+Windows Chrome 159.0.8154.113，Playwright 每组使用新上下文。用本地 HTTPS 测试页将测试域名解析到回环地址，仅信任临时证书的公钥指纹。在工作台来源设置上述属性的测试 Cookie，303 回到根页面。先 fetch("/sw.js")，再 navigator.serviceWorker.register("/sw.js")。服务端禁用缓存，按 Sec-Fetch-Dest 区分请求，有测试 Cookie 返回空脚本和 200，否则返回 401。
+
+| 顶层页面 → 工作台 | 分区 Cookie | 普通请求 | 注册请求 |
+| --- | --- | --- | --- |
+| vos.test → roam.test | 是 | 有 Cookie | 无 Cookie，401 |
+| vos.test → pi.vos.test | 是 | 有 Cookie | 有 Cookie，注册成功 |
+| roam.test 顶层直接打开 | 是 | 有 Cookie | 有 Cookie，注册成功 |
+| vos.test → pi.vos.test 或 roam.test | 否，仅作对照 | 有 Cookie | 有 Cookie，注册成功 |
+
+跨站嵌入和分区 Cookie 的组合足以复现实机现象。对照组依赖测试浏览器的第三方 Cookie 设置。保留分区和鉴权，不匿名放行脚本。顶层对照在顶层创建 Cookie，不能证明已有 iframe 授权可以跨分区复用。实机仍需在两个入口分别核对注册、更新、离线恢复与退出后缓存访问。
+
+### 默认远程入口
+
+tc35 的 frpc 容器配置为 HTTP 代理，经 http2https 到 1180，customDomains 为三个固定名称，无通配符，locations 限定一个非根路径。Traefik 的 nas.yml 匹配这三个 Host，转发时去掉第一段路径。Vi Roam 的两条应用路由仅匹配 /app/com.ictrek.vi-roam 入口，Gateway 还绑定了固定的平台和工作台 Host。直接向设备 IP 的 HTTPS 1180 匿名 GET，应用入口返回 200，/sw.js 和 /chord 均返回 404。普通 GET 未测试 WebSocket Upgrade。上述配置和局域网结果不能代表外部隧道端到端实测。
+
+当前路径转发无法直接承载原生根路径。优先验证平台能否为平台页与每个实例分配同站、不同源的 HTTPS 主机名，在同一个 1180 入口按 Host 将实例整个根路径交给 Gateway，包括 /_pilot/start、/sw.js 和 /chord 的 Upgrade。需核实外部 DNS、证书、隧道保留 Host、平台凭据仅限平台主机、跨源请求校验，以及 Gateway 的 Origin、OIDC 回调和嵌入白名单。若外层仍有跨站祖先框架，需按实际完整框架树重测。未取得真实远程入口前保持未验收。
+
 ## 建议评审
 
 优先确认平台能否在同一 1180 入口为每实例提供独立可信主机名，并同时转发根路径、WebSocket 和 Service Worker。此方案保留上游行为，需要平台管理域名、证书和远程路由。仅加路径前缀不能隔离浏览器存储。若平台无法提供分源入口，可评审独立可信中继与 Pi 的 relays 扩展，需另外解决令牌交接、离线资源、预览分源和连接撤销。当前双端口仅保留作对照验证。

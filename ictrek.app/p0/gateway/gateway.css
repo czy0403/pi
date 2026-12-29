@@ -266,6 +266,14 @@ button:disabled {
 
 .session-bar__leave {
 	margin-inline-start: auto;
+	text-decoration: none;
+	color: var(--semantic-color-text-information);
+}
+
+@media (max-width: 28rem) {
+	.session-bar__title {
+		display: none;
+	}
 }
 
 iframe {

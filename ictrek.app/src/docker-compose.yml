@@ -1,4 +1,18 @@
 services:
+  discovery:
+    image: ${GATEWAY_ARM_CPU_IMAGE}
+    profiles: [arm-cpu]
+    entrypoint: ["/mdns"]
+    network_mode: host
+    read_only: true
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      LAN_IP: __LAN_IP__
+      ROAM_DNS: __ROAM_DNS__
+    labels:
+      - traefik.enable=false
   gateway:
     image: ${GATEWAY_ARM_CPU_IMAGE}
     profiles: [arm-cpu]
@@ -11,8 +25,6 @@ services:
       PLATFORM_HOST: __VOS_HOST__
       ROAM_HOST: __ROAM_HOST__
       OWNER_DIGEST: __OWNER__
-    ports:
-      - "__LAN_IP__:43129:43129"
     volumes:
       - bridge:/bridge:ro
     networks:
@@ -21,6 +33,12 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=vos_default
+      # Host-network Traefik obtains the current container IP from Docker.
+      - "traefik.tcp.routers.vi-roam-work.rule=HostSNI(`__ROAM_DNS__`)"
+      - traefik.tcp.routers.vi-roam-work.entrypoints=web
+      - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
+      - traefik.tcp.routers.vi-roam-work.service=vi-roam-work
+      - traefik.tcp.services.vi-roam-work.loadbalancer.server.port=8443
       - traefik.http.routers.vi-roam.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
       - traefik.http.routers.vi-roam.service=vi-roam
       - traefik.http.services.vi-roam.loadbalancer.server.port=8080
