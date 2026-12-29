@@ -1,0 +1,20 @@
+# p0.13 阶段交接
+
+2026-12-29 暂停。Pi 基线 c0586a63bf，ictrek.app 改动未提交。tc35 ARM64 arm-cpu 已从 p0.12 正常升级到 p0.13、p0.13.1 和 p0.13.2。最终任务 vos_platform-app_store_install-01MB0CCRQND8H3ZK8VVE244Y5D 为 Completed，VOS installed、runtime_ready，实例 healthy。原账号、Home 和桥接卷保留。未发布。
+
+- tc35 构建目录为 ~/dev/build/vi-roam-p0.13.j2wFZUfp。网关与实例标签均为 0.1.0-p0.13.2，镜像 ID 前缀分别为 969174303df2 和 52d192ef6918。候选包 SHA256 为 4e78e28c17f2ebf8bfe037da4f361dd7405b3fd1a49545022014d6b0b7bffc38。inventory-arm64-r2 下有工具锁、校验记录和 CycloneDX SBOM。23 个工具均匹配，含 gh。
+- Chrome 159.0.8154.113 验证真实 VOS 授权、个人 Key 创建、轮换、撤销及重新授权。测试创建的前两把已撤销，保留一把有效至 2027-03-29 07:45:34 UTC。同步 10 个模型，手动选中 v-scheduler/ollama-qa/qwen3.5:2b。p0.13 的设备策略目录权限问题已在 p0.13.1 改为个人受管配置。p0.13.2 验证工具关闭参数同步后保留并已恢复默认。
+- 测试目录 ~/work/vi-roam-p013-j2w。Python 导入错误经提示修复，Node.js 任务关闭浏览器后继续并完成，原任务与后续命令计数各一次。公开 Git 测试仓库只改 README。升级后 7 个文件哈希一致，测试通过，原会话和模型选择保留。隔离模式下公网被拒且本地推理成功，结束时恢复 internet。全仓 npm run check -- --all、插件检查和类型检查、Go 竞态测试及模型目录测试通过。
+- 续接补验（2026-12-29，均在 tc35 `0.1.0-p0.13.2` 保留现有实例前提下完成）：
+  - **异常中断与防重放**：模拟 `bash` 工具执行可计数副作用命令中途 `SIGKILL` 中断，重开持久化会话未自动重放（计数仍为 1），未配对 `toolCall` 在后续用户提问时以 `No result provided` 补齐；实机 `docker restart` 后实例恢复 `healthy`，`~/work/vi-roam-p013-j2w` 与个人 Key 绑定完整保留。
+  - **推理故障重试**：模拟瞬态 503 两次后恢复 200，触发递增退避重试（`delayMs: 300 -> 600`）并成功；持续 503 达到上限后停止重试并暂停保留错误状态，服务恢复后可继续正常对话。
+  - **跨设备与第三方端点**：通过独立 HTTPS 端点验证跨设备 V-Scheduler 与 OpenAI 兼容端点可并行绑定（`V-Scheduler` 与 `Vi-Compatible` 分离发布），支持过滤非对话/auto 模型、10 分钟自动同步开关、参数覆盖跨同步保留、模型测试、503 缓存降级（`Sync failed · cached`）、401 立即停用并移除提供方（`Authorization required`）、独立解绑及 `credentials.mjs` nonce 校验；实机设置接口确认拒绝非 HTTPS、跨设备 V-Scheduler 非根路径及未解绑覆盖已有托管绑定。
+  - **服务状态提示与默认模型**：实机 `providers.json` 在无默认配置时原生默认选中排序第一的本地工具模型 `v-scheduler/ollama-qa/qwen3.5:2b`；`catalog.mjs` 按本地优先、工具能力优先排序。
+  - **内网授权目标与 SSH**：实机切至 `internal` 模式拒绝公网及未授权内网且保留本地 V-Scheduler 同步；用 `vi-roam-gateway:0.1.0-p0.13.2` 的 `/egress`（`NETWORK_LIMIT=internal`、`INTERNAL_TARGETS` 含 `192.168.1.201:22`、`192.168.1.35:22`、`172.17.0.1:22`）验证：禁止越权切回 `internet`、放行授权内网 `192.168.1.201:22`（收到 OpenSSH banner）、拒绝未授权端口（`:80`）、拒绝本机 `LAN_IP` 与 `172.16.0.0/12` 网段、收紧至 `isolated` 时立即断开活跃 SSH 隧道并拒绝新连接；公网 `internet` 模式允许 `ssh.github.com:443`、拒绝 `github.com:22`。
+- 差异修复与 `0.1.0-p0.13.3` 实机升级验收（2026-12-29，tc35 ARM64 `arm-cpu` 从 `0.1.0-p0.13.2` 正常升级至 `0.1.0-p0.13.3`，任务 `vos_platform-app_store_install-01MB0G7R3HA7D99RSCEBFG9XHD` 为 `Completed`，`installed`、`runtime_ready`，候选包 SHA-256 `a989d49cbf76d8f14c599e1b64e7376d352a13ba0c5a4ace0d6230dc59564c88`，网关镜像 `215fdb891188`，实例镜像 `9fb8af6eb69f`）：
+  1. **未安装 vs 停机提示 + 应用商店直达入口**：`p0/gateway/scheduler.go` 新增 `schedulerAppState` 查询 VOS `/v1000/app/detail?app_id=com.ictrek.v-scheduler`，返回 `status`（`ready` / `stopped` / `not_installed` / `unavailable`）；`p0/gateway/index.html` 区分提示“未安装（前往应用商店）”与“已安装但停机（先启动）”，并增加 `/#/app/app-store` 应用商店直达链接。`go test -v .`（`vi-roam-gateway` 13 项全部通过），实机网关页面已生效。
+  2. **云端模型禁止自动选中**：`p0/instance/models.mjs` 对 V-Scheduler 默认 `allowCloud: false`，仅发布本地模型，防止目录仅含云端模型时被原生 `findInitialModel` 自动选中；`plugins/scheduler/web.tsx` 增加带二次确认的“启用/停用云端模型”开关。隔离实测仅云端模型时 `providers.json` 发布为空，开启 `allowCloud` 后正常发布；实机升级后 `localCount: 4` / `cloudCount: 6`，`allowCloud: false`，`providers.json` 仅发布 4 个本地模型。
+  3. **多受管 HTTPS 兼容端点**：`p0/instance/models.mjs`（v2 存储格式，兼容旧单对象迁移）、`p0/instance/credentials.mjs`（支持 `compatible <endpointId> <nonce>`）和 `plugins/scheduler/web.tsx`（端点选择器）现支持并行绑定多个受管 HTTPS OpenAI 兼容端点，各自独立发布、鉴权、同步、覆盖与解绑。隔离实测双端点并行绑定、独立解析密钥和单独解绑通过；实机设置接口返回 `endpoints: []`。
+  4. **SSH 开箱代理配置**：新增 `p0/instance/ssh-proxy.mjs` 并在 `p0/instance/Dockerfile` 写入 `/etc/ssh/ssh_config.d/vi-roam.conf`（对非回环主机默认通过 `127.0.0.1:43129` HTTP CONNECT 代理），零额外系统包依赖。实机升级后无需手动指定 `-o ProxyCommand`，直接执行 `ssh -p 443 git@ssh.github.com` 成功完成 SSH 握手，执行 `ssh -p 22 git@github.com` 被 `egress` 清晰拒绝（403）。
+  5. 验证汇总：`pi-roam plugin check`（`ictrek.app/plugins/scheduler`）无告警、`catalog.test.mjs` 4/4 通过、`vi-roam-gateway` 13/13 通过、`vi-roam-egress` 2/2 通过。
+- 实机最终状态：`0.1.0-p0.13.3`、`internet` 模式、实例 `healthy`，原有工作目录 `~/work/vi-roam-p013-j2w` 与 V-Scheduler 个人 Key 完整保留。本地改动未提交、未发布。未验收多用户、远程入口和其他架构。参见[阶段计划](delivery.md)。

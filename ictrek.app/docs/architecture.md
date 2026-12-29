@@ -32,4 +32,8 @@
 
 ## 个人开发环境
 
-首版镜像提供 Bash、curl、wget、jq、Git、OpenSSH 客户端、Git LFS、ripgrep、fd、find、Node.js、npm、pnpm、Python、pip、uv、GCC、Make 和常用构建工具。Go、Rust、Java 等由用户按需扩展。个人 Home 和工作目录的升级策略见 [ADR-0016](adr/0016-instance-development-environment.md)。
+预装工具的来源、版本策略、逐架构清单、维护命令、只读设置页和 SBOM 见 [p0.13 预装工具管理验收](delivery.md#预装工具管理)。
+
+p0.13 的个人实例镜像计划预装 Bash、常用 Linux 工具、curl、wget、jq、Git、Git LFS、GitHub CLI（`gh`）、OpenSSH 客户端、ripgrep、fd、find、Node.js、npm、pnpm、Python、pip、uv、GCC、G++、Make、zip、unzip 和 tar。Go、Rust、Java 等由用户按需扩展。
+
+默认工作目录为 `~/work`，新项目各用一个子目录。用户可通过 Pi Roam 原生目录选择器切换项目。智能体以普通用户身份按原生执行授权和实例网络策略安装项目依赖、用户级工具以及克隆和更新 Git 仓库。实例不提供 sudo、宿主机 Docker Socket 或特权容器。个人 Home 和工作目录的升级策略见 [ADR-0016](adr/0016-instance-development-environment.md)。

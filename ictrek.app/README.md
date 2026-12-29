@@ -1,6 +1,6 @@
 # Vi Roam
 
-[本机 Docker](docs/development.md) · [设计规范](DESIGN.md) · [P0-D 实机结果](docs/p0-d-validation.md) · [阶段目标](docs/delivery.md)
+[本机 Docker](docs/development.md) · [设计规范](DESIGN.md) · [p0.13 实机结果](docs/p0-13-validation.md) · [预装工具](docs/tools.md) · [阶段目标](docs/delivery.md)
 
 ## 打开 tc35 测试工作台
 
@@ -28,6 +28,22 @@ apps/pi/ictrek.app/scripts/open-pilot.sh
 
 退出 VOS、切换账号、关闭或刷新原入口页会结束该入口管理的会话。浏览器可能保留已失效的独立标签页。电脑休眠、浏览器冻结后台页面或网络中断也可能导致续期失败，恢复后请从 VOS 重新进入。详细行为见[会话管理](docs/workspace-session.md)。
 
-在 Chrome 默认存储分区下已验证两种模式的 Service Worker 注册与静态资源缓存。浏览器会保留页面外壳、插件脚本等前端资源。共享设备请使用上面的临时浏览器，结束测试时关闭整个临时浏览器。当前只绑定一个实例所有者，其他账号无法进入该实例。未验收完整离线使用或多个账号各自运行独立实例。不要存放生产数据或凭据。实例只启用回环网络，暂不能调用模型服务。
+在 Chrome 默认存储分区下已验证两种模式的 Service Worker 注册与静态资源缓存。浏览器会保留页面外壳、插件脚本等前端资源。共享设备请使用上面的临时浏览器，结束测试时关闭整个临时浏览器。当前只绑定一个实例所有者，其他账号无法进入该实例。未验收完整离线使用或多个账号各自运行独立实例。不要存放生产数据或凭据。
+
+## 使用模型
+
+从嵌入工作台顶栏打开 V-Scheduler。确认连接后为当前用户创建有效期 90 天的 Vi Roam 个人 Key，实例内的插件、命令可能读取它。续期会先创建新 Key 并完成同步，再撤销旧 Key。到期前 7 天进入时提示。可从顶栏撤销，或跳过授权继续使用文件和终端。
+
+进入 Coding → Settings → Global → V-Scheduler 查看状态、刷新目录或手动配置。使用本机调度器时地址留空。其他设备需填写 HTTPS 根地址和该设备的个人 Key。兼容端点选择 OpenAI compatible，填写 HTTPS 地址和单独授权的 Key，可选开启自动同步。两类连接各支持一条受管绑定。自动同步在进入工作台时和每 10 分钟执行。移除本地绑定不会撤销服务端 Key。
+
+在 Session defaults 选择模型并核对完整 ID。优先选择标有 Local 和 Tools 的模型，位置或能力未知时先确认服务来源。原生选择器可能按名称排序。模型测试会实际请求推理。选择模型后可输入 JSON 调整显示名称、上下文长度、输出限制、视觉、工具调用和推理设置，例如 `{"contextWindow":32768,"maxTokens":2048}`。保存 `{}` 恢复默认。参数覆盖无法为模型增加本身不具备的能力。
+
+插件为个人实例创建受管的 `~/.config/pi/server/default/models.json` 链接。若已有独立配置则保留它并拒绝接管。原生界面添加的其他提供商仍由 Pi 管理。切勿将个人授权文件加入项目或发给他人。
+
+## 开发环境和联网
+
+在 `~/work` 为每个项目建独立目录。使用普通用户和项目级依赖，例如 `python3 -m venv .venv`。GitHub CLI 已安装，登录需另行授权。在 Global → Development environment 检测或导出工具信息。终端支持 `tools list`、`tools check`、`tools verify`、`tools export`、`tools outdated <新版同架构清单路径>`。最后一项比较两份版本记录，不联网上报或自动升级。
+
+VOS 应用配置中 `VI_ROAM_NETWORK_LIMIT` 设置权限上限。用户在 V-Scheduler 设置页查看状态后选择 internet、internal 或 isolated。internet 默认通过 HTTP 代理访问公网 IPv4 的 80/443 端口，internal 仅允许管理员在 `VI_ROAM_INTERNAL_TARGETS` 中配置的私有 IPv4:端口，两者都可使用本机推理。isolated 仅保留本机推理和必要的平台接入。切换到更严格的模式会断开不再允许的连接。内网列表不接受宿主地址和 172.16.0.0/12。仅配置可信服务。忽略代理的工具没有直接外网连接，SSH 直连和外部预览未开放。
 
 这是指定设备的内部候选版本。普通浏览器能找到设备，但默认不信任两张测试证书。请勿忽略安全告警。主应用升级后需等待子项目恢复健康再进入。构建和验证步骤见[联调记录](docs/p0-d-validation.md)。
