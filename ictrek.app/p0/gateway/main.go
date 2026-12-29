@@ -135,6 +135,8 @@ func proxyFor(inst instanceRecord) *httputil.ReverseProxy {
 
 type userInfoResult struct {
 	Sub      string
+	Username string
+	RoleCode string
 	Enabled  bool
 	Disabled bool // authoritatively disabled or deleted (enable!=1 or 401/403)
 	OK       bool
@@ -161,16 +163,18 @@ func fetchUserInfo(token string) userInfoResult {
 		return userInfoResult{}
 	}
 	var user struct {
-		Sub    string
-		Enable int
+		Sub               string `json:"sub"`
+		PreferredUsername string `json:"preferred_username"`
+		RoleCode          string `json:"role_code"`
+		Enable            int    `json:"enable"`
 	}
 	if json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&user) != nil || user.Sub == "" {
 		return userInfoResult{}
 	}
 	if user.Enable != 1 {
-		return userInfoResult{Sub: user.Sub, Disabled: true}
+		return userInfoResult{Sub: user.Sub, Username: user.PreferredUsername, RoleCode: user.RoleCode, Disabled: true}
 	}
-	return userInfoResult{Sub: user.Sub, Enabled: true, OK: true}
+	return userInfoResult{Sub: user.Sub, Username: user.PreferredUsername, RoleCode: user.RoleCode, Enabled: true, OK: true}
 }
 
 func authorizedFor(token, expectedSub string) (userInfoResult, bool) {
@@ -191,29 +195,7 @@ func authorizedFor(token, expectedSub string) (userInfoResult, bool) {
 }
 
 func callProvisionerEnsure(ctx context.Context, inst instanceRecord) error {
-	body, _ := json.Marshal(map[string]string{
-		"project":       inst.ComposeProject,
-		"roam_host":     inst.RoamHost,
-		"platform_host": strings.TrimPrefix(platform, "https://"),
-	})
-	client := &http.Client{
-		Transport: unixTransport(provisionerSock, 210*time.Second),
-		Timeout:   210 * time.Second,
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://provisioner/ensure", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("provisioner ensure returned %d", res.StatusCode)
-	}
-	return nil
+	return callProvisionerEnsureWithOpts(ctx, inst, false)
 }
 
 func callProvisionerStop(ctx context.Context, composeProject string) error {
@@ -258,11 +240,13 @@ func waitInstanceSockets(ctx context.Context, inst instanceRecord, timeout time.
 	}
 }
 
-func ensureUserInstance(ctx context.Context, sub string) (instanceRecord, error) {
+func ensureUserInstance(ctx context.Context, info userInfoResult) (instanceRecord, error) {
+	sub := info.Sub
 	subDigest := digestSub(sub)
 	if store == nil {
 		return instanceRecord{
 			SubDigest:      subDigest,
+			OwnerUsername:  info.Username,
 			ComposeProject: "vr-" + subDigest[:24],
 			RoamHost:       host,
 			BridgeMode:     "legacy",
@@ -273,10 +257,15 @@ func ensureUserInstance(ctx context.Context, sub string) (instanceRecord, error)
 	mu.Lock()
 	defer mu.Unlock()
 
-	inst, _, err := store.allocateForUser(subDigest, host)
+	inst, created, err := store.allocateForUser(subDigest, host)
 	if err != nil {
 		return inst, err
 	}
+	if info.Username != "" && inst.OwnerUsername != info.Username {
+		_ = store.setOwnerUsername(subDigest, info.Username)
+		inst.OwnerUsername = info.Username
+	}
+	wasDisabledOrStopped := inst.Status == "disabled" || inst.Status == "stopped"
 	if inst.BridgeMode == "project" {
 		runDir := inst.socketDir(legacyBridgeDir, instancesDir)
 		if err := os.MkdirAll(runDir, 0700); err != nil {
@@ -289,8 +278,7 @@ func ensureUserInstance(ctx context.Context, sub string) (instanceRecord, error)
 			return inst, err
 		}
 	} else {
-		// Legacy instance: if stopped (e.g. after temporary disable), re-ensure it too.
-		if inst.Status == "disabled" {
+		if wasDisabledOrStopped {
 			if err := ensureBackendFn(ctx, inst); err != nil {
 				return inst, err
 			}
@@ -303,13 +291,26 @@ func ensureUserInstance(ctx context.Context, sub string) (instanceRecord, error)
 		return inst, err
 	}
 	inst.Status = "active"
+	if created {
+		store.recordAudit(subDigest, info.Username, "owner", "instance.create", inst.ComposeProject, "ok", map[string]any{"roam_host": inst.RoamHost})
+		gwSysLog.add("info", "gateway", "provisioned instance %s", inst.ComposeProject)
+	} else if wasDisabledOrStopped {
+		store.recordAudit(subDigest, info.Username, "owner", "instance.recover", inst.ComposeProject, "ok", nil)
+		gwSysLog.add("info", "gateway", "recovered instance %s", inst.ComposeProject)
+	}
+	reconcileInstanceSSHPolicy(inst)
 	return inst, nil
 }
 
 func handleAccountDisabled(subDigest, composeProject string) {
 	sessions.revokeSubject(subDigest)
+	if composeProject != "" {
+		sessions.revokeProject(composeProject)
+		previewSessions.revokeProject(composeProject)
+	}
 	if store != nil {
 		_ = store.setStatus(subDigest, "disabled")
+		store.recordAudit(subDigest, "", "system", "auth.account_disabled", composeProject, "ok", nil)
 	}
 	if composeProject == "" || store == nil {
 		return
@@ -325,7 +326,7 @@ func handleAccountDisabled(subDigest, composeProject string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		if err := stopBackendFn(ctx, composeProject); err != nil {
-			log.Printf("stop disabled instance %s: %v", composeProject, err)
+			gwSysLog.add("error", "gateway", "stop disabled instance %s: %v", composeProject, err)
 		}
 	}()
 }
@@ -350,6 +351,9 @@ func resolveInstanceByHost(reqHost string) (instanceRecord, bool) {
 func allowedWorkspaceDNS(dnsName string) bool {
 	if store != nil {
 		if _, ok, err := store.getByDNS(dnsName); err == nil && ok {
+			return true
+		}
+		if store.hasPreviewDNS(dnsName) {
 			return true
 		}
 	}
@@ -441,6 +445,9 @@ type lease struct {
 	sub        string
 	subDigest  string
 	instance   instanceRecord
+	isGuest    bool
+	collabID   string
+	collabRole string
 	credentials
 	until, refreshAt time.Time
 	refreshing       bool
@@ -467,17 +474,28 @@ func (l *lease) update(c credentials, now time.Time) {
 }
 
 func (s *registry) start(c credentials, sub string, inst instanceRecord) (string, string) {
+	return s.startWithCollab(c, sub, inst, false, "", "")
+}
+
+func (s *registry) startCollab(c credentials, sub string, inst instanceRecord, collabID, role string) (string, string) {
+	return s.startWithCollab(c, sub, inst, true, collabID, role)
+}
+
+func (s *registry) startWithCollab(c credentials, sub string, inst instanceRecord, isGuest bool, collabID, role string) (string, string) {
 	s.Lock()
 	defer s.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &lease{
-		id:        rand.Text(),
-		handle:    rand.Text(),
-		sub:       sub,
-		subDigest: digestSub(sub),
-		instance:  inst,
-		ctx:       ctx,
-		cancel:    cancel,
+		id:         rand.Text(),
+		handle:     rand.Text(),
+		sub:        sub,
+		subDigest:  digestSub(sub),
+		instance:   inst,
+		isGuest:    isGuest,
+		collabID:   collabID,
+		collabRole: role,
+		ctx:        ctx,
+		cancel:     cancel,
 	}
 	l.update(c, time.Now())
 	s.byID[l.id], s.byHandle[l.handle] = l, l
@@ -504,6 +522,36 @@ func (s *registry) revokeSubject(subDigest string) {
 	for _, l := range s.byID {
 		if l.subDigest == subDigest {
 			s.removeLocked(l)
+		}
+	}
+}
+
+func (s *registry) revokeProject(project string) {
+	s.Lock()
+	defer s.Unlock()
+	for _, l := range s.byID {
+		if l.instance.ComposeProject == project {
+			s.removeLocked(l)
+		}
+	}
+}
+
+func (s *registry) revokeCollab(collabID string) {
+	s.Lock()
+	defer s.Unlock()
+	for _, l := range s.byID {
+		if l.collabID == collabID {
+			s.removeLocked(l)
+		}
+	}
+}
+
+func (s *registry) updateCollabRole(collabID, role string) {
+	s.Lock()
+	defer s.Unlock()
+	for _, l := range s.byID {
+		if l.collabID == collabID {
+			l.collabRole = role
 		}
 	}
 }
@@ -598,10 +646,16 @@ func (v *vault) prune() {
 }
 
 func portal(w http.ResponseWriter, r *http.Request) {
+	if handleAdminRoutes(w, r) {
+		return
+	}
 	cspTarget := workspaceCSPOrigin()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'self'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self' "+cspTarget+"; frame-src "+cspTarget+"; form-action "+cspTarget)
+	if handlePreviewPortal(w, r) || handleCollabPortal(w, r) {
+		return
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET " + base + "certificate-ready":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -623,17 +677,31 @@ func portal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		sessions.leave(r.PostFormValue("handle"))
+		h := r.PostFormValue("handle")
+		if l, _, _ := sessions.byHandleLease(h); l != nil && store != nil {
+			store.recordAudit(l.subDigest, "", "user", "auth.logout", l.instance.ComposeProject, "ok", nil)
+		}
+		sessions.leave(h)
 		w.WriteHeader(204)
 	case "POST " + base + "scheduler":
 		schedulerAuthorization(w, r)
+	case "POST " + base + "mounts":
+		handleExternalMounts(w, r)
 	case "POST " + base + "renew":
 		if r.Header.Get("Origin") != platform {
 			w.WriteHeader(403)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		ok, rotated := sessions.renew(r.PostFormValue("handle"), r.PostFormValue("sub"))
+		h := r.PostFormValue("handle")
+		if l, _, _ := sessions.byHandleLease(h); l != nil && l.isGuest && store != nil {
+			if col, ok, err := store.getCollaboration(l.collabID); err != nil || !ok || col.Status != "active" {
+				sessions.leave(h)
+				w.WriteHeader(401)
+				return
+			}
+		}
+		ok, rotated := sessions.renew(h, r.PostFormValue("sub"))
 		if !ok {
 			w.WriteHeader(401)
 			return
@@ -663,17 +731,23 @@ func portal(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if store != nil {
+				store.recordAudit(digestSub(data.Sub), "", "user", "auth.denied", "", "denied", map[string]any{"surface": "workspace"})
+			}
 			w.WriteHeader(403)
 			return
 		}
-		inst, err := ensureUserInstance(r.Context(), info.Sub)
+		inst, err := ensureUserInstance(r.Context(), info)
 		if err != nil {
-			log.Printf("ensure instance failed: %v", err)
+			gwSysLog.add("error", "gateway", "ensure instance failed: %v", err)
 			w.WriteHeader(503)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		id, handle := sessions.start(auth, info.Sub, inst)
+		if store != nil {
+			store.recordAudit(digestSub(info.Sub), info.Username, "owner", "auth.login", inst.ComposeProject, "ok", nil)
+		}
 		json.NewEncoder(w).Encode(map[string]string{
 			"ticket":    tickets.put(id, 30*time.Second),
 			"handle":    handle,
@@ -700,6 +774,9 @@ func (s *registry) activeForHost(r *http.Request, targetHost string) (*lease, st
 }
 
 func workspace(w http.ResponseWriter, r *http.Request) {
+	if handlePreviewHost(w, r) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	// Limit framing even if an instance omits its own CSP. Keep upstream policies intact.
 	w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
@@ -821,6 +898,21 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
+	if l.isGuest {
+		if store != nil {
+			if col, ok, err := store.getCollaboration(l.collabID); err != nil || !ok || col.Status != "active" {
+				sessions.revokeCollab(l.collabID)
+				w.WriteHeader(403)
+				return
+			} else if col.Role == "viewer" && isViewerBlockedRequest(r) {
+				w.WriteHeader(403)
+				return
+			}
+		} else if l.collabRole == "viewer" && isViewerBlockedRequest(r) {
+			w.WriteHeader(403)
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(lifetime, cancel)
 	defer stop()
@@ -835,6 +927,8 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		expectedSub := l.sub
 		subDigest := l.subDigest
 		composeProject := l.instance.ComposeProject
+		isGuest := l.isGuest
+		collabID := l.collabID
 		go func() {
 			t := time.NewTicker(15 * time.Second)
 			defer t.Stop()
@@ -850,6 +944,13 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 						}
 						cancel()
 						return
+					}
+					if isGuest && store != nil {
+						if col, ok, err := store.getCollaboration(collabID); err != nil || !ok || col.Status != "active" {
+							sessions.revokeCollab(collabID)
+							cancel()
+							return
+						}
 					}
 				}
 			}
@@ -874,10 +975,24 @@ func main() {
 	}
 	tlsMgr = tm
 
+	_, _ = store.pruneAuditLogs(time.Now().UTC(), auditRetentionDays)
+	gwSysLog.add("info", "gateway", "gateway started (host=%s)", host)
+
 	go func() {
+		pruneTick := 0
 		for range time.Tick(5 * time.Second) {
 			tickets.prune()
+			previewTickets.prune()
 			sessions.prune()
+			previewSessions.prune()
+			adminSessions.prune()
+			pruneTick++
+			if pruneTick >= 720 { // hourly audit retention cleanup (30 days)
+				pruneTick = 0
+				if n, err := store.pruneAuditLogs(time.Now().UTC(), auditRetentionDays); err == nil && n > 0 {
+					gwSysLog.add("info", "audit", "pruned %d expired audit records", n)
+				}
+			}
 		}
 	}()
 	srv := &http.Server{

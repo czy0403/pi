@@ -6,6 +6,16 @@ category: [developer]
 version: __APP_VERSION__
 arch: [arm64]
 permissions:
+  defines:
+    - code: com.ictrek.vi-roam:admin:manage
+      name:
+        zh-CN: 管理 Vi Roam 实例
+        en: Manage Vi Roam instances
+        zh-TW: 管理 Vi Roam 執行個體
+      description:
+        zh-CN: 查看实例运行状态、资源用量与脱敏日志，启停或升级实例，不含访问会话、源码或个人密钥的权限
+        en: View instance runtime status, resource usage and redacted logs, start/stop/upgrade instances without access to sessions, source code or personal keys
+        zh-TW: 檢視執行個體執行狀態、資源用量與脫敏日誌，啟停或升級執行個體，不含存取工作階段、原始碼或個人金鑰的權限
   requires:
     - permission: platform:app:manage
 storage:

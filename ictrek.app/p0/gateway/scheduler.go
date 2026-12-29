@@ -137,7 +137,7 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 2048)
 	handle := r.PostFormValue("handle")
 	l, _, _ := sessions.byHandleLease(handle)
-	if l == nil {
+	if l == nil || l.isGuest {
 		w.WriteHeader(401)
 		return
 	}
@@ -149,7 +149,8 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
-	if info, ok := authorizedFor(token, l.sub); !ok {
+	info, ok := authorizedFor(token, l.sub)
+	if !ok {
 		if info.Disabled {
 			handleAccountDisabled(l.subDigest, l.instance.ComposeProject)
 		}
@@ -214,6 +215,9 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(502)
 				return
 			}
+			if store != nil {
+				store.recordAudit(l.subDigest, info.Username, "owner", "model.bind", inst.ComposeProject, "ok", map[string]any{"managed_id": created.Key.ID})
+			}
 		case "revoke":
 			if old == "" || keyAction(token, "DELETE", "/"+old, nil) != nil {
 				w.WriteHeader(502)
@@ -223,6 +227,9 @@ func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				w.WriteHeader(502)
 				return
+			}
+			if store != nil {
+				store.recordAudit(l.subDigest, info.Username, "owner", "model.revoke", inst.ComposeProject, "ok", map[string]any{"managed_id": old})
 			}
 		default:
 			w.WriteHeader(400)

@@ -9,3 +9,11 @@ routers:
     entry-point: true
     embed: true
     keep-alive: false
+  - id: admin
+    kind: page
+    title: {zh-CN: 实例管理, en: Administration, zh-TW: 執行個體管理}
+    icon: lucide:shield
+    iframe-src: ./app/com.ictrek.vi-roam/admin
+    order: 219
+    embed: true
+    keep-alive: false

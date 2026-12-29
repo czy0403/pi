@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width,initial-scale=1">
+	<meta name="color-scheme" content="light dark">
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1b1b">
+	<title>Vi Roam · 实例管理</title>
+	<link rel="preload" href="fonts/NiphraSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+	<link rel="stylesheet" href="gateway.css">
+</head>
+<body>
+	<main class="entry" id="auth-gate">
+		<div class="entry__inner">
+			<div class="entry__copy">
+				<p class="entry__eyebrow">Vi Roam</p>
+				<h1 data-i18n="gateTitle">实例管理</h1>
+				<p class="entry__description" data-i18n="gateDesc">仅限系统管理员或具备 Vi Roam 管理权限的账号进入。管理员仅可查看状态、资源与脱敏日志，不可访问个人会话、源码或密钥。</p>
+			</div>
+			<div class="entry__actions">
+				<button class="button button--primary" id="admin-enter" type="button" data-i18n="signIn">验证管理员身份</button>
+			</div>
+			<p class="status" id="gate-status" role="status"></p>
+		</div>
+	</main>
+
+	<div class="admin-shell" id="admin-app" hidden>
+		<header class="admin-header">
+			<div>
+				<p class="entry__eyebrow">Vi Roam</p>
+				<h1 data-i18n="gateTitle">实例管理</h1>
+				<p class="muted" id="admin-boundary" data-i18n="boundaryNote">仅限运维元数据与脱敏日志；会话正文、源码与个人凭据受隔离保护。</p>
+			</div>
+			<div class="panel-row">
+				<span class="muted" id="admin-identity"></span>
+				<button class="quiet-button" id="refresh-all" type="button" data-i18n="refresh">刷新</button>
+				<button class="quiet-button" id="admin-leave" type="button" data-i18n="signOut">退出管理</button>
+			</div>
+		</header>
+
+		<nav class="admin-tabs" role="tablist">
+			<button class="quiet-button" role="tab" data-tab="instances" aria-selected="true" data-i18n="tabInstances">实例列表</button>
+			<button class="quiet-button" role="tab" data-tab="logs" aria-selected="false" data-i18n="tabLogs">脱敏日志</button>
+			<button class="quiet-button" role="tab" data-tab="audit" aria-selected="false" data-i18n="tabAudit">审计日志 (30天)</button>
+		</nav>
+
+		<p class="status" id="app-status" role="status"></p>
+
+		<section id="panel-instances">
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th data-i18n="colUser">用户</th>
+							<th data-i18n="colProject">实例项目</th>
+							<th data-i18n="colStatus">状态 / 健康</th>
+							<th data-i18n="colVersion">镜像版本</th>
+							<th data-i18n="colUsage">资源用量</th>
+							<th data-i18n="colLimits">资源限制</th>
+							<th data-i18n="colActions">操作</th>
+						</tr>
+					</thead>
+					<tbody id="instances-body"></tbody>
+				</table>
+			</div>
+		</section>
+
+		<section id="panel-logs" hidden class="panel-stack">
+			<div class="panel-row">
+				<label class="muted" for="log-project" data-i18n="logScope">范围</label>
+				<select class="field" id="log-project"></select>
+				<button class="quiet-button" id="reload-logs" type="button" data-i18n="refresh">刷新</button>
+			</div>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th data-i18n="colTime">时间</th>
+							<th data-i18n="colLevel">级别</th>
+							<th data-i18n="colComponent">组件</th>
+							<th data-i18n="colMessage">脱敏信息</th>
+						</tr>
+					</thead>
+					<tbody id="logs-body"></tbody>
+				</table>
+			</div>
+		</section>
+
+		<section id="panel-audit" hidden class="panel-stack">
+			<div class="panel-row">
+				<input class="field" id="audit-action" placeholder="action (e.g. instance.stop)">
+				<input class="field" id="audit-project" placeholder="vr-...">
+				<button class="quiet-button" id="reload-audit" type="button" data-i18n="filter">筛选</button>
+				<span class="muted" id="audit-retention"></span>
+			</div>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th data-i18n="colTime">时间</th>
+							<th data-i18n="colActor">操作者</th>
+							<th data-i18n="colAction">事件</th>
+							<th data-i18n="colProject">实例</th>
+							<th data-i18n="colResult">结果</th>
+							<th data-i18n="colDetail">摘要</th>
+						</tr>
+					</thead>
+					<tbody id="audit-body"></tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+
+	<dialog id="limits-dialog">
+		<div class="panel-stack">
+			<h2 data-i18n="editLimitsTitle">调整资源限制</h2>
+			<p class="muted mono" id="limits-project"></p>
+			<div class="panel-row">
+				<label>CPU <input class="field" id="lim-cpu" type="number" step="0.5" min="0.5" max="32"></label>
+				<label>Mem (MB) <input class="field" id="lim-mem" type="number" step="256" min="256" max="65536"></label>
+				<label>PIDs <input class="field" id="lim-pids" type="number" step="32" min="64" max="4096"></label>
+			</div>
+			<label class="panel-row"><input id="lim-apply" type="checkbox"> <span data-i18n="applyNow">立即重建运行中的实例以生效（保留数据）</span></label>
+			<div class="panel-row">
+				<button class="button button--primary" id="lim-save" type="button" data-i18n="save">保存</button>
+				<button class="quiet-button" id="lim-cancel" type="button" data-i18n="cancel">取消</button>
+			</div>
+		</div>
+	</dialog>
+
+	<script>
+		const base = "/app/com.ictrek.vi-roam/";
+		const I18N = {
+			"zh-CN": {
+				gateTitle: "实例管理",
+				gateDesc: "仅限系统管理员或具备 Vi Roam 管理权限的账号进入。管理员仅可查看状态、资源与脱敏日志，不可访问个人会话、源码或密钥。",
+				signIn: "验证管理员身份",
+				boundaryNote: "仅限运维元数据与脱敏日志；会话正文、源码与个人凭据受隔离保护。",
+				refresh: "刷新",
+				signOut: "退出管理",
+				tabInstances: "实例列表",
+				tabLogs: "脱敏日志",
+				tabAudit: "审计日志 (30天)",
+				colUser: "用户",
+				colProject: "实例项目",
+				colStatus: "状态 / 健康",
+				colVersion: "镜像版本",
+				colUsage: "资源用量",
+				colLimits: "资源限制",
+				colActions: "操作",
+				logScope: "日志来源",
+				colTime: "时间",
+				colLevel: "级别",
+				colComponent: "组件",
+				colMessage: "脱敏信息",
+				filter: "筛选",
+				colActor: "操作者",
+				colAction: "事件",
+				colResult: "结果",
+				colDetail: "摘要",
+				editLimitsTitle: "调整资源限制",
+				applyNow: "立即重建运行中的实例以生效（保留数据）",
+				save: "保存",
+				cancel: "取消",
+				verifying: "正在验证管理员权限…",
+				denied: "无管理员权限（403）。普通用户无法访问管理页面或接口。",
+				needVos: "请在 VOS 平台中打开管理页面。",
+				start: "启动",
+				stop: "停用",
+				upgrade: "升级",
+				limits: "限额",
+				busyConfirm: "该实例有正在执行的任务。确定要强制升级吗？建议等待任务完成后再升级。",
+				noInstances: "暂无个人实例。",
+				gatewayOnly: "仅网关脱敏日志",
+				retention: "默认保留 30 天，自动清理过期记录",
+			},
+			en: {
+				gateTitle: "Administration",
+				gateDesc: "Restricted to system administrators or accounts granted Vi Roam admin permission. No access to personal sessions, source code, or keys.",
+				signIn: "Verify admin access",
+				boundaryNote: "Operational metadata and redacted logs only; sessions, source code, and personal secrets stay isolated.",
+				refresh: "Refresh",
+				signOut: "Sign out",
+				tabInstances: "Instances",
+				tabLogs: "Redacted Logs",
+				tabAudit: "Audit Logs (30d)",
+				colUser: "User",
+				colProject: "Project",
+				colStatus: "Status / Health",
+				colVersion: "Image",
+				colUsage: "Usage",
+				colLimits: "Limits",
+				colActions: "Actions",
+				logScope: "Log scope",
+				colTime: "Time",
+				colLevel: "Level",
+				colComponent: "Component",
+				colMessage: "Redacted message",
+				filter: "Filter",
+				colActor: "Actor",
+				colAction: "Action",
+				colResult: "Result",
+				colDetail: "Summary",
+				editLimitsTitle: "Update resource limits",
+				applyNow: "Redeploy running instance now (volumes preserved)",
+				save: "Save",
+				cancel: "Cancel",
+				verifying: "Verifying administrator permissions…",
+				denied: "Administrator permission required (403).",
+				needVos: "Open this administration page inside VOS.",
+				start: "Start",
+				stop: "Stop",
+				upgrade: "Upgrade",
+				limits: "Limits",
+				busyConfirm: "This instance has active tasks. Force upgrade now? Waiting until idle is recommended.",
+				noInstances: "No personal instances yet.",
+				gatewayOnly: "Gateway redacted logs",
+				retention: "Retained for 30 days with automatic pruning",
+			},
+		};
+		let lang = navigator.language?.startsWith("zh") ? "zh-CN" : "en";
+		const t = (k) => (I18N[lang] || I18N["zh-CN"])[k] || k;
+		function applyLocale(locale) {
+			lang = String(locale || "").toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+			document.documentElement.lang = lang;
+			document.title = "Vi Roam · " + t("gateTitle");
+			for (const el of document.querySelectorAll("[data-i18n]")) {
+				el.textContent = t(el.dataset.i18n);
+			}
+		}
+		function applyTheme(theme) {
+			if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+		}
+		function waitForVosPlatform(timeoutMs = 3000) {
+			if (window.vos_platform) return Promise.resolve(window.vos_platform);
+			return new Promise((resolve) => {
+				const start = Date.now();
+				const iv = setInterval(() => {
+					if (window.vos_platform) {
+						clearInterval(iv);
+						resolve(window.vos_platform);
+					} else if (Date.now() - start >= timeoutMs) {
+						clearInterval(iv);
+						resolve(null);
+					}
+				}, 50);
+			});
+		}
+		async function initBridgeState() {
+			applyLocale(lang);
+			const vos = await waitForVosPlatform();
+			if (!vos) return;
+			vos.broadcast?.on("locale-change", ({ locale }) => applyLocale(locale));
+			vos.broadcast?.on("theme-change", ({ theme }) => applyTheme(theme));
+			try {
+				const st = await vos.getState?.();
+				if (st?.locale) applyLocale(st.locale);
+				if (st?.theme) applyTheme(st.theme);
+			} catch {}
+		}
+
+		const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+		const rnd = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+		let adminHandle = "";
+		let cachedInstances = [];
+		const gate = document.querySelector("#auth-gate");
+		const app = document.querySelector("#admin-app");
+		const gateStatus = document.querySelector("#gate-status");
+		const appStatus = document.querySelector("#app-status");
+		const enterBtn = document.querySelector("#admin-enter");
+
+		function setAppStatus(msg, tone = "neutral") {
+			appStatus.textContent = msg;
+			appStatus.dataset.tone = tone;
+		}
+
+		async function apiCall(path, opts = {}) {
+			const headers = { ...(opts.headers || {}), "X-Admin-Handle": adminHandle };
+			const res = await fetch(base + "admin/api/" + path, { ...opts, headers });
+			if (res.status === 403 || res.status === 401) {
+				signOut();
+				gateStatus.textContent = t("denied");
+				gateStatus.dataset.tone = "error";
+				throw Error("forbidden");
+			}
+			return res;
+		}
+
+		function signOut() {
+			if (adminHandle) {
+				navigator.sendBeacon(base + "admin/leave", new URLSearchParams({ handle: adminHandle }));
+				adminHandle = "";
+			}
+			app.hidden = true;
+			gate.hidden = false;
+		}
+		document.querySelector("#admin-leave").onclick = signOut;
+		window.addEventListener("pagehide", signOut);
+
+		async function loadInstances() {
+			const res = await apiCall("instances");
+			const data = await res.json();
+			cachedInstances = data.instances || [];
+			const tbody = document.querySelector("#instances-body");
+			tbody.replaceChildren();
+			const logSel = document.querySelector("#log-project");
+			const prevSel = logSel.value;
+			logSel.replaceChildren();
+			const opt0 = document.createElement("option");
+			opt0.value = "";
+			opt0.textContent = t("gatewayOnly");
+			logSel.append(opt0);
+
+			if (!cachedInstances.length) {
+				const tr = document.createElement("tr");
+				const td = document.createElement("td");
+				td.colSpan = 7;
+				td.className = "muted";
+				td.textContent = t("noInstances");
+				tr.append(td);
+				tbody.append(tr);
+				return;
+			}
+			for (const inst of cachedInstances) {
+				const opt = document.createElement("option");
+				opt.value = inst.compose_project;
+				opt.textContent = (inst.owner_username || inst.sub_digest.slice(0, 8)) + " · " + inst.compose_project;
+				logSel.append(opt);
+
+				const tr = document.createElement("tr");
+				const tdUser = document.createElement("td");
+				tdUser.textContent = inst.owner_username || inst.sub_digest.slice(0, 12);
+				const tdProj = document.createElement("td");
+				tdProj.className = "mono";
+				tdProj.textContent = inst.compose_project + "\n" + inst.roam_host;
+				const tdState = document.createElement("td");
+				const rt = inst.runtime || {};
+				tdState.textContent = `${inst.status} / ${rt.aggregate_state || "absent"}${rt.healthy ? " (healthy)" : ""}${inst.metrics?.busy ? " · busy" : ""}`;
+				const tdImg = document.createElement("td");
+				tdImg.className = "mono";
+				tdImg.textContent = rt.image || inst.image_version || "-";
+				const tdUsage = document.createElement("td");
+				const m = inst.metrics || {};
+				tdUsage.textContent = m.reachable
+					? `Mem ${m.mem_used_mb} MB · CPU ${m.cpu_usage_sec}s · PIDs ${m.pids_current}`
+					: "-";
+				const tdLim = document.createElement("td");
+				tdLim.textContent = `${inst.cpu_limit} CPU · ${inst.mem_limit_mb} MB · ${inst.pids_limit} PIDs`;
+				const tdAct = document.createElement("td");
+				const row = document.createElement("div");
+				row.className = "panel-row";
+				const mkBtn = (label, fn, cls = "quiet-button") => {
+					const b = document.createElement("button");
+					b.type = "button"; b.className = cls; b.textContent = label; b.onclick = fn;
+					return b;
+				};
+				row.append(
+					mkBtn(t("start"), () => instanceOp("start", inst.compose_project)),
+					mkBtn(t("stop"), () => instanceOp("stop", inst.compose_project)),
+					mkBtn(t("upgrade"), () => upgradeOp(inst.compose_project)),
+					mkBtn(t("limits"), () => openLimits(inst)),
+				);
+				tdAct.append(row);
+				tr.append(tdUser, tdProj, tdState, tdImg, tdUsage, tdLim, tdAct);
+				tbody.append(tr);
+			}
+			logSel.value = prevSel;
+		}
+
+		async function instanceOp(op, project) {
+			setAppStatus(`${op} ${project}…`);
+			const res = await apiCall("instances/" + op, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ project }),
+			});
+			setAppStatus(res.ok ? `${op} ${project}: ok` : `${op} ${project}: failed (${res.status})`, res.ok ? "neutral" : "error");
+			await loadInstances();
+		}
+
+		async function upgradeOp(project, force = false) {
+			setAppStatus(`upgrade ${project}…`);
+			const res = await apiCall("instances/upgrade", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ project, force }),
+			});
+			if (res.status === 409) {
+				if (confirm(t("busyConfirm"))) return upgradeOp(project, true);
+				setAppStatus("");
+				return;
+			}
+			setAppStatus(res.ok ? `upgrade ${project}: ok` : `upgrade ${project}: failed (${res.status})`, res.ok ? "neutral" : "error");
+			await loadInstances();
+		}
+
+		const limDialog = document.querySelector("#limits-dialog");
+		let editingProject = "";
+		function openLimits(inst) {
+			editingProject = inst.compose_project;
+			document.querySelector("#limits-project").textContent = editingProject;
+			document.querySelector("#lim-cpu").value = inst.cpu_limit;
+			document.querySelector("#lim-mem").value = inst.mem_limit_mb;
+			document.querySelector("#lim-pids").value = inst.pids_limit;
+			document.querySelector("#lim-apply").checked = false;
+			limDialog.showModal();
+		}
+		document.querySelector("#lim-cancel").onclick = () => limDialog.close();
+		document.querySelector("#lim-save").onclick = async () => {
+			const payload = {
+				project: editingProject,
+				cpu_limit: Number(document.querySelector("#lim-cpu").value),
+				mem_limit_mb: Number(document.querySelector("#lim-mem").value),
+				pids_limit: Number(document.querySelector("#lim-pids").value),
+				apply_now: document.querySelector("#lim-apply").checked,
+			};
+			limDialog.close();
+			const res = await apiCall("instances/limits", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(payload),
+			});
+			setAppStatus(res.ok ? `limits updated: ${editingProject}` : `limits update failed (${res.status})`, res.ok ? "neutral" : "error");
+			await loadInstances();
+		};
+
+		async function loadLogs() {
+			const proj = document.querySelector("#log-project").value;
+			const res = await apiCall("logs?limit=100" + (proj ? "&project=" + encodeURIComponent(proj) : ""));
+			const data = await res.json();
+			const list = proj ? (data.instance_logs || []) : (data.gateway_logs || []);
+			const tbody = document.querySelector("#logs-body");
+			tbody.replaceChildren();
+			for (const entry of list) {
+				const tr = document.createElement("tr");
+				for (const val of [entry.ts, entry.level, entry.component, entry.message]) {
+					const td = document.createElement("td");
+					td.textContent = val || "";
+					tr.append(td);
+				}
+				tbody.append(tr);
+			}
+		}
+
+		async function loadAudit() {
+			const q = new URLSearchParams({ limit: "150" });
+			const act = document.querySelector("#audit-action").value.trim();
+			const proj = document.querySelector("#audit-project").value.trim();
+			if (act) q.set("action", act);
+			if (proj) q.set("project", proj);
+			const res = await apiCall("audit?" + q.toString());
+			const data = await res.json();
+			document.querySelector("#audit-retention").textContent = t("retention");
+			const tbody = document.querySelector("#audit-body");
+			tbody.replaceChildren();
+			for (const e of data.entries || []) {
+				const tr = document.createElement("tr");
+				const vals = [
+					e.ts,
+					`${e.actor_username || e.actor_sub_digest.slice(0, 8)} (${e.actor_role})`,
+					e.action,
+					e.target_project || "-",
+					e.result,
+					e.detail ? JSON.stringify(e.detail) : "-",
+				];
+				for (const val of vals) {
+					const td = document.createElement("td");
+					td.textContent = val;
+					tr.append(td);
+				}
+				tbody.append(tr);
+			}
+		}
+
+		for (const tab of document.querySelectorAll('[role="tab"]')) {
+			tab.onclick = () => {
+				for (const other of document.querySelectorAll('[role="tab"]')) other.setAttribute("aria-selected", String(other === tab));
+				const name = tab.dataset.tab;
+				document.querySelector("#panel-instances").hidden = name !== "instances";
+				document.querySelector("#panel-logs").hidden = name !== "logs";
+				document.querySelector("#panel-audit").hidden = name !== "audit";
+				if (name === "instances") void loadInstances();
+				if (name === "logs") void loadLogs();
+				if (name === "audit") void loadAudit();
+			};
+		}
+		document.querySelector("#refresh-all").onclick = () => { void loadInstances(); void loadLogs(); void loadAudit(); };
+		document.querySelector("#reload-logs").onclick = () => void loadLogs();
+		document.querySelector("#reload-audit").onclick = () => void loadAudit();
+
+		async function signIn() {
+			enterBtn.disabled = true;
+			gateStatus.textContent = t("verifying");
+			gateStatus.dataset.tone = "neutral";
+			try {
+				const vos = window.vos_platform;
+				if (!vos) throw Error(t("needVos"));
+				const { user } = await vos.getState();
+				if (!user?.sub) throw Error(t("needVos"));
+				const verifier = rnd(), state = rnd();
+				const reply = await vos.api.v1000.oauth2.authorize({
+					client_id: "com.ictrek.vi-roam",
+					response_type: "code",
+					scope: "openid profile",
+					state,
+					nonce: rnd(),
+					code_challenge_method: "S256",
+					code_challenge: b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))),
+				});
+				if (reply.state !== state || !reply.code) throw Error(t("denied"));
+				const res = await fetch(base + "admin/exchange", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ code: reply.code, verifier, sub: user.sub }),
+				});
+				if (!res.ok) throw Error(t("denied"));
+				const data = await res.json();
+				adminHandle = data.handle;
+				document.querySelector("#admin-identity").textContent = `${data.username || "admin"} · ${data.role}`;
+				gate.hidden = true;
+				app.hidden = false;
+				gateStatus.textContent = "";
+				await loadInstances();
+			} catch (e) {
+				gateStatus.textContent = e?.message || t("denied");
+				gateStatus.dataset.tone = "error";
+			} finally {
+				enterBtn.disabled = false;
+			}
+		}
+		enterBtn.onclick = signIn;
+		void initBridgeState();
+	</script>
+</body>
+</html>

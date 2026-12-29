@@ -15,19 +15,19 @@
 		<div class="entry__inner">
 			<div class="entry__copy">
 				<p class="entry__eyebrow">Vi Roam</p>
-				<h1>进入你的 Pi</h1>
-				<p class="entry__description">登录期间自动续期。使用独立窗口时，请保留此 VOS 页面。</p>
+				<h1 data-i18n="heroTitle">进入你的 Pi</h1>
+				<p class="entry__description" data-i18n="heroDesc">登录期间自动续期。使用独立窗口时，请保留此 VOS 页面。</p>
 			</div>
 			<div class="entry__actions">
-				<button class="button button--primary" id="enter" type="button">使用 VOS 继续</button>
-				<button type="button" class="button button--tertiary" id="alternate">在独立窗口打开</button>
+				<button class="button button--primary" id="enter" type="button" data-i18n="continueBtn">使用 VOS 继续</button>
+				<button type="button" class="button button--tertiary" id="alternate" data-i18n="windowBtn">在独立窗口打开</button>
 			</div>
 			<p class="status" id="status" role="status"></p>
 			<div class="entry__copy" id="recovery" hidden>
-				<p class="entry__description">首次连接可能需要确认设备证书。仅在核实设备身份后，才在浏览器警告页选择“高级”→“继续访问”。看到连接提示后，切回这里，系统将自动重试。</p>
+				<p class="entry__description" data-i18n="certHelp">首次连接可能需要确认设备证书。仅在核实设备身份后，才在浏览器警告页选择“高级”→“继续访问”。看到连接提示后，切回这里，系统将自动重试。</p>
 				<div class="entry__actions">
-					<button class="button button--primary" id="certificate" type="button">打开工作台确认设备证书</button>
-					<button class="button button--tertiary" id="retry" type="button">重新检测</button>
+					<button class="button button--primary" id="certificate" type="button" data-i18n="certOpen">打开工作台确认设备证书</button>
+					<button class="button button--tertiary" id="retry" type="button" data-i18n="retryBtn">重新检测</button>
 				</div>
 			</div>
 		</div>
@@ -35,25 +35,221 @@
 
 	<header class="session-bar" id="session-bar" hidden>
 		<span class="session-bar__title">Vi Roam</span>
-		<span class="session-bar__meta">跟随 VOS 登录状态</span>
+		<span class="session-bar__meta" data-i18n="sessionMeta">跟随 VOS 登录状态</span>
 		<button class="quiet-button" id="models" type="button">V-Scheduler</button>
-		<button type="button" class="quiet-button session-bar__leave" id="detach">在独立窗口打开</button>
-		<button class="quiet-button" id="leave" type="button">退出工作台</button>
+		<button class="quiet-button" id="mounts-btn" type="button" data-i18n="foldersBtn">外部目录</button>
+		<button class="quiet-button" id="previews-btn" type="button" data-i18n="previewsBtn">预览</button>
+		<button class="quiet-button" id="collab-btn" type="button" data-i18n="collabBtn">协作</button>
+		<button type="button" class="quiet-button session-bar__leave" id="detach" data-i18n="windowBtn">在独立窗口打开</button>
+		<button class="quiet-button" id="leave" type="button" data-i18n="leaveBtn">退出工作台</button>
 	</header>
 	<iframe id="work" name="work" title="Pi Roam" hidden></iframe>
+
 	<dialog id="authorization">
-		<h2>连接 V-Scheduler</h2>
-		<p id="model-status" role="status"></p>
-		<a id="open-scheduler" href="/#/app/app-drawer/com.ictrek.v-scheduler/v-scheduler" target="_blank" rel="noopener">打开 V-Scheduler</a>
-		<a id="open-store" href="/#/app/app-store" target="_blank" rel="noopener" hidden>前往应用商店</a>
-		<p>授权将创建有效期 90 天的 Vi Roam 个人 Key。实例里的插件和命令可能读取它。关闭页面后仍可使用。</p>
-		<p>已有 Key 或使用第三方模型？打开 Coding → Settings → Global → V-Scheduler。</p>
-		<button class="button button--primary" id="connect-model">同意并连接</button>
-		<button class="quiet-button" id="revoke-model">撤销个人 Key</button>
-		<button class="quiet-button" id="skip-model">关闭</button>
+		<div class="panel-stack">
+			<h2 data-i18n="schedTitle">连接 V-Scheduler</h2>
+			<p id="model-status" role="status"></p>
+			<div class="panel-row">
+				<a id="open-scheduler" href="/#/app/app-drawer/com.ictrek.v-scheduler/v-scheduler" target="_blank" rel="noopener" data-i18n="openSched">打开 V-Scheduler</a>
+				<a id="open-store" href="/#/app/app-store" target="_blank" rel="noopener" hidden data-i18n="openStore">前往应用商店</a>
+			</div>
+			<p class="muted" data-i18n="schedRisk">授权将创建有效期 90 天的 Vi Roam 个人 Key。实例里的插件和命令可能读取它。关闭页面后仍可使用。</p>
+			<p class="muted" data-i18n="schedAlt">已有 Key 或使用第三方模型？打开 Coding → Settings → Global → V-Scheduler。</p>
+			<div class="panel-row">
+				<button class="button button--primary" id="connect-model" type="button">同意并连接</button>
+				<button class="quiet-button" id="revoke-model" type="button">撤销个人 Key</button>
+				<button class="quiet-button" id="skip-model" type="button" data-i18n="closeBtn">关闭</button>
+			</div>
+		</div>
+	</dialog>
+
+	<dialog id="mounts-dialog">
+		<div class="panel-stack">
+			<h2 data-i18n="foldersTitle">外部 VOS 目录授权</h2>
+			<p class="muted" data-i18n="foldersDesc">仅展示管理员已在 VOS 授权给 Vi Roam 且当前用户有权使用的目录。默认只读，挂载/撤销将重启个人实例并保留 ~/work。</p>
+			<p class="status" id="mounts-status" role="status"></p>
+			<ul class="panel-list" id="mounts-list"></ul>
+			<div class="panel-row">
+				<button class="quiet-button" id="mounts-refresh" type="button" data-i18n="refreshBtn">刷新</button>
+				<button class="quiet-button" id="mounts-close" type="button" data-i18n="closeBtn">关闭</button>
+			</div>
+		</div>
+	</dialog>
+
+	<dialog id="previews-dialog">
+		<div class="panel-stack">
+			<h2 data-i18n="previewsTitle">开发服务预览</h2>
+			<p class="muted" data-i18n="previewsDesc">预览运行在独立分源域名，仅限本人或指定同 VOS 用户鉴权访问，不支持匿名公开链接。</p>
+			<div class="panel-row">
+				<input class="field" id="pv-port" type="number" min="1024" max="65535" placeholder="Port (e.g. 3000)">
+				<input class="field" id="pv-title" placeholder="Title">
+				<button class="button button--primary" id="pv-create" type="button" data-i18n="createBtn">创建预览</button>
+			</div>
+			<p class="status" id="pv-status" role="status"></p>
+			<ul class="panel-list" id="pv-owned-list"></ul>
+			<p class="muted" id="pv-shared-heading" hidden data-i18n="sharedWithMe">他人分享给我的预览</p>
+			<ul class="panel-list" id="pv-shared-list"></ul>
+			<div class="panel-row">
+				<button class="quiet-button" id="pv-close" type="button" data-i18n="closeBtn">关闭</button>
+			</div>
+		</div>
+	</dialog>
+
+	<dialog id="collab-dialog">
+		<div class="panel-stack">
+			<h2 data-i18n="collabTitle">工作区协作邀请</h2>
+			<p class="muted" data-i18n="collabDesc">仅限同 VOS 获准用户。默认授予 Viewer；提升至 Participant 以上前须确认文件修改与模型用量风险；共享会话默认禁止 SSH 远端。</p>
+			<p class="status" id="collab-ssh-note"></p>
+			<div class="panel-row">
+				<input class="field" id="col-user" placeholder="VOS username">
+				<select class="field" id="col-role">
+					<option value="viewer">Viewer</option>
+					<option value="participant">Participant</option>
+					<option value="editor">Editor</option>
+				</select>
+				<label class="panel-row"><input type="checkbox" id="col-ssh"> <span data-i18n="allowSsh">允许 SSH</span></label>
+				<button class="button button--primary" id="col-invite" type="button" data-i18n="inviteBtn">邀请</button>
+			</div>
+			<p class="status" id="col-status" role="status"></p>
+			<div class="panel-row" id="col-stop-tasks-wrap" hidden>
+				<span class="muted" data-i18n="runningTaskAlert">检测到仍有运行中的任务，是否立即停止？</span>
+				<button class="button button--danger" id="col-stop-tasks" type="button" data-i18n="stopTasksBtn">停止运行中的任务</button>
+			</div>
+			<ul class="panel-list" id="col-owned-list"></ul>
+			<p class="muted" id="col-invited-heading" hidden data-i18n="invitedWorkspaces">受邀加入的工作区</p>
+			<ul class="panel-list" id="col-invited-list"></ul>
+			<div class="panel-row">
+				<button class="quiet-button" id="col-close" type="button" data-i18n="closeBtn">关闭</button>
+			</div>
+		</div>
 	</dialog>
 
 	<script>
+		const I18N = {
+			"zh-CN": {
+				heroTitle: "进入你的 Pi",
+				heroDesc: "登录期间自动续期。使用独立窗口时，请保留此 VOS 页面。",
+				continueBtn: "使用 VOS 继续",
+				windowBtn: "在独立窗口打开",
+				certHelp: "首次连接可能需要确认设备证书。仅在核实设备身份后，才在浏览器警告页选择“高级”→“继续访问”。看到连接提示后，切回这里，系统将自动重试。",
+				certOpen: "打开工作台确认设备证书",
+				retryBtn: "重新检测",
+				sessionMeta: "跟随 VOS 登录状态",
+				foldersBtn: "外部目录",
+				previewsBtn: "预览",
+				collabBtn: "协作",
+				leaveBtn: "退出工作台",
+				schedTitle: "连接 V-Scheduler",
+				openSched: "打开 V-Scheduler",
+				openStore: "前往应用商店",
+				schedRisk: "授权将创建有效期 90 天的 Vi Roam 个人 Key。实例里的插件和命令可能读取它。关闭页面后仍可使用。",
+				schedAlt: "已有 Key 或使用第三方模型？打开 Coding → Settings → Global → V-Scheduler。",
+				closeBtn: "关闭",
+				refreshBtn: "刷新",
+				foldersTitle: "外部 VOS 目录授权",
+				foldersDesc: "仅展示管理员已在 VOS 授权给 Vi Roam 且当前用户有权使用的目录。默认只读，挂载/撤销将重启个人实例并保留 ~/work。",
+				previewsTitle: "开发服务预览",
+				previewsDesc: "预览运行在独立分源域名，仅限本人或指定同 VOS 用户鉴权访问，不支持匿名公开链接。",
+				createBtn: "创建预览",
+				sharedWithMe: "他人分享给我的预览",
+				collabTitle: "工作区协作邀请",
+				collabDesc: "仅限同 VOS 获准用户。默认授予 Viewer；提升至 Participant 以上前须确认文件修改与模型用量风险；共享会话默认禁止 SSH 远端。",
+				allowSsh: "允许 SSH",
+				inviteBtn: "邀请",
+				runningTaskAlert: "检测到仍有运行中的任务，是否立即停止？",
+				stopTasksBtn: "停止运行中的任务",
+				invitedWorkspaces: "受邀加入的工作区",
+				noFolders: "管理员尚未在 VOS 中授权可用的外部目录。",
+				mountRo: "只读挂载",
+				mountRw: "读写挂载",
+				unmount: "撤销挂载",
+				shareUserPrompt: "输入要分享的同 VOS 用户名：",
+				riskPrompt: "授予 Participant 或更高权限后，受邀者可通过智能体修改文件、执行命令，并使用你的模型配额。确认继续？",
+				sshRestrictedBanner: "当前存在共享会话，本实例已自动禁止外连 SSH 远端。",
+				sshAllowedBanner: "当前未限制实例 SSH 访问。",
+			},
+			en: {
+				heroTitle: "Enter your Pi",
+				heroDesc: "Session renews automatically while signed in. Keep this VOS tab open when using a separate window.",
+				continueBtn: "Continue with VOS",
+				windowBtn: "Open in new window",
+				certHelp: "First connection may ask you to confirm the device certificate. Only proceed after verifying device identity, then return here.",
+				certOpen: "Confirm device certificate",
+				retryBtn: "Retry",
+				sessionMeta: "Synced with VOS session",
+				foldersBtn: "Folders",
+				previewsBtn: "Previews",
+				collabBtn: "Share",
+				leaveBtn: "Sign out",
+				schedTitle: "Connect V-Scheduler",
+				openSched: "Open V-Scheduler",
+				openStore: "Open App Store",
+				schedRisk: "Creates a 90-day personal Vi Roam API key readable by tools/plugins in your instance.",
+				schedAlt: "Already have a key or another provider? Open Coding → Settings → Global → V-Scheduler.",
+				closeBtn: "Close",
+				refreshBtn: "Refresh",
+				foldersTitle: "External VOS Folders",
+				foldersDesc: "Shows folders granted by VOS admin for your account. Mounted read-only by default; changing mounts restarts your instance while preserving ~/work.",
+				previewsTitle: "Dev Server Previews",
+				previewsDesc: "Served on an isolated origin for you and explicitly invited VOS users. Anonymous public links are disabled.",
+				createBtn: "Create preview",
+				sharedWithMe: "Shared with me",
+				collabTitle: "Workspace Collaboration",
+				collabDesc: "Restricted to authorized users on this VOS. Defaults to Viewer; elevating requires confirming file/quota risks. Remote SSH is blocked by default during shared sessions.",
+				allowSsh: "Allow SSH",
+				inviteBtn: "Invite",
+				runningTaskAlert: "Active tasks are still running after revocation. Stop them now?",
+				stopTasksBtn: "Stop running tasks",
+				invitedWorkspaces: "Shared workspaces",
+				noFolders: "No admin-granted VOS external folders available yet.",
+				mountRo: "Mount RO",
+				mountRw: "Mount RW",
+				unmount: "Unmount",
+				shareUserPrompt: "Enter VOS username to share preview with:",
+				riskPrompt: "Participant or higher lets the invitee modify files, run commands via the agent, and spend your instance model quota. Confirm?",
+				sshRestrictedBanner: "Shared session active: outbound SSH is blocked by default.",
+				sshAllowedBanner: "Outbound SSH is currently unrestricted.",
+			},
+		};
+		let lang = navigator.language?.startsWith("zh") ? "zh-CN" : "en";
+		const t = (k) => (I18N[lang] || I18N["zh-CN"])[k] || k;
+		function applyLocale(locale) {
+			lang = String(locale || "").toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+			document.documentElement.lang = lang;
+			for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+		}
+		function applyTheme(theme) {
+			if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+		}
+		function waitForVosPlatform(timeoutMs = 3000) {
+			if (window.vos_platform) return Promise.resolve(window.vos_platform);
+			return new Promise((resolve) => {
+				const start = Date.now();
+				const iv = setInterval(() => {
+					if (window.vos_platform) {
+						clearInterval(iv);
+						resolve(window.vos_platform);
+					} else if (Date.now() - start >= timeoutMs) {
+						clearInterval(iv);
+						resolve(null);
+					}
+				}, 50);
+			});
+		}
+		async function syncPlatformUi() {
+			applyLocale(lang);
+			const vos = await waitForVosPlatform();
+			if (!vos) return;
+			vos.broadcast?.on("locale-change", ({ locale }) => applyLocale(locale));
+			vos.broadcast?.on("theme-change", ({ theme }) => applyTheme(theme));
+			try {
+				const st = await vos.getState?.();
+				if (st?.locale) applyLocale(st.locale);
+				if (st?.theme) applyTheme(st.theme);
+			} catch {}
+		}
+		void syncPlatformUi();
+
 		const button = document.querySelector("#enter");
 		const info = document.querySelector("#status");
 		const recovery = document.querySelector("#recovery");
@@ -83,6 +279,7 @@
 		const openScheduler = document.querySelector("#open-scheduler");
 		const openStore = document.querySelector("#open-store");
 		let keyId = "";
+
 		async function models(action, first = false) {
 			const grant = grants.get("embedded");
 			if (!grant) return;
@@ -120,6 +317,215 @@
 		document.querySelector("#skip-model").onclick=()=>{sessionStorage.setItem("roam-skip","1");dialog.close();};
 		linkModel.onclick=()=>models("connect");
 		unlinkModel.onclick=()=>{if(confirm("撤销此 Vi Roam 个人 Key 并停止使用？"))models("revoke");};
+
+		// ===== External VOS Directories =====
+		const mountsDialog = document.querySelector("#mounts-dialog");
+		const mountsList = document.querySelector("#mounts-list");
+		const mountsStatus = document.querySelector("#mounts-status");
+		async function loadMounts() {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			mountsStatus.textContent = "…";
+			mountsStatus.dataset.tone = "neutral";
+			const res = await fetch(base + "mounts", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "list" }) });
+			if (!res.ok) { mountsStatus.textContent = "Error (" + res.status + ")"; mountsStatus.dataset.tone = "error"; return; }
+			const data = await res.json();
+			mountsStatus.textContent = "";
+			mountsList.replaceChildren();
+			const avail = data.available || [];
+			if (!avail.length) {
+				const li = document.createElement("li"); li.className = "muted"; li.textContent = t("noFolders");
+				mountsList.append(li);
+				return;
+			}
+			for (const g of avail) {
+				const li = document.createElement("li"); li.className = "panel-item";
+				const left = document.createElement("span");
+				left.textContent = `${g.label} (${g.target_kind} · max ${g.permission})${g.mounted ? " · mounted " + g.active_mode : ""}`;
+				const acts = document.createElement("div"); acts.className = "panel-row";
+				if (g.mounted) {
+					const b = document.createElement("button"); b.type = "button"; b.className = "quiet-button"; b.textContent = t("unmount");
+					b.onclick = () => mountOp("unmount", g.grant_id, "");
+					acts.append(b);
+				} else {
+					const ro = document.createElement("button"); ro.type = "button"; ro.className = "button button--primary"; ro.textContent = t("mountRo");
+					ro.onclick = () => mountOp("mount", g.grant_id, "ro");
+					acts.append(ro);
+					if (g.permission === "rw") {
+						const rw = document.createElement("button"); rw.type = "button"; rw.className = "quiet-button"; rw.textContent = t("mountRw");
+						rw.onclick = () => mountOp("mount", g.grant_id, "rw");
+						acts.append(rw);
+					}
+				}
+				li.append(left, acts);
+				mountsList.append(li);
+			}
+		}
+		async function mountOp(action, grantId, mode) {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			mountsStatus.textContent = action + "…";
+			const res = await fetch(base + "mounts", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action, grant_id: grantId, mode }) });
+			if (!res.ok) { mountsStatus.textContent = "Failed (" + res.status + ")"; mountsStatus.dataset.tone = "error"; return; }
+			await loadMounts();
+		}
+		document.querySelector("#mounts-btn").onclick = () => { if (!mountsDialog.open) mountsDialog.showModal(); void loadMounts(); };
+		document.querySelector("#mounts-refresh").onclick = () => void loadMounts();
+		document.querySelector("#mounts-close").onclick = () => mountsDialog.close();
+
+		// ===== Dev Previews =====
+		const pvDialog = document.querySelector("#previews-dialog");
+		const pvStatus = document.querySelector("#pv-status");
+		const pvOwned = document.querySelector("#pv-owned-list");
+		const pvShared = document.querySelector("#pv-shared-list");
+		const pvSharedHead = document.querySelector("#pv-shared-heading");
+		async function loadPreviews() {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			const res = await fetch(base + "previews", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "list" }) });
+			if (!res.ok) { pvStatus.textContent = "Error (" + res.status + ")"; pvStatus.dataset.tone = "error"; return; }
+			const data = await res.json();
+			pvOwned.replaceChildren();
+			for (const p of data.owned || []) {
+				const li = document.createElement("li"); li.className = "panel-item";
+				const infoSpan = document.createElement("div");
+				infoSpan.innerHTML = "";
+				const strong = document.createElement("strong"); strong.textContent = `${p.title} (:${p.port})`;
+				const sub = document.createElement("div"); sub.className = "muted mono"; sub.textContent = `${location.origin}${base}preview/${p.id}`;
+				const sharesLine = document.createElement("div"); sharesLine.className = "muted";
+				sharesLine.textContent = (p.shares || []).length ? "Shared: " + p.shares.map(s => s.guest_username).join(", ") : "Private (owner only)";
+				infoSpan.append(strong, sub, sharesLine);
+				const acts = document.createElement("div"); acts.className = "panel-row";
+				const openA = document.createElement("a"); openA.className = "quiet-button"; openA.href = `${base}preview/${p.id}`; openA.target = "_blank"; openA.rel = "noopener"; openA.textContent = "Open";
+				const shareB = document.createElement("button"); shareB.type = "button"; shareB.className = "quiet-button"; shareB.textContent = "Share";
+				shareB.onclick = async () => {
+					const u = prompt(t("shareUserPrompt"));
+					if (!u) return;
+					await fetch(base + "previews", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "share", id: p.id, guest_username: u.trim() }) });
+					await loadPreviews();
+				};
+				const delB = document.createElement("button"); delB.type = "button"; delB.className = "quiet-button button--danger"; delB.textContent = "Delete";
+				delB.onclick = async () => {
+					await fetch(base + "previews", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "delete", id: p.id }) });
+					await loadPreviews();
+				};
+				acts.append(openA, shareB);
+				for (const s of p.shares || []) {
+					const unB = document.createElement("button"); unB.type = "button"; unB.className = "quiet-button"; unB.textContent = "Revoke " + s.guest_username;
+					unB.onclick = async () => {
+						await fetch(base + "previews", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "unshare", id: p.id, guest_username: s.guest_username }) });
+						await loadPreviews();
+					};
+					acts.append(unB);
+				}
+				acts.append(delB);
+				li.append(infoSpan, acts);
+				pvOwned.append(li);
+			}
+			pvShared.replaceChildren();
+			const shared = data.shared_with_me || [];
+			pvSharedHead.hidden = !shared.length;
+			for (const p of shared) {
+				const li = document.createElement("li"); li.className = "panel-item";
+				const sp = document.createElement("span"); sp.textContent = `${p.owner_username || "owner"} · ${p.title} (:${p.port})`;
+				const a = document.createElement("a"); a.className = "button button--tertiary"; a.href = `${base}preview/${p.id}`; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Open";
+				li.append(sp, a);
+				pvShared.append(li);
+			}
+		}
+		document.querySelector("#previews-btn").onclick = () => { if (!pvDialog.open) pvDialog.showModal(); void loadPreviews(); };
+		document.querySelector("#pv-close").onclick = () => pvDialog.close();
+		document.querySelector("#pv-create").onclick = async () => {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			const port = document.querySelector("#pv-port").value.trim();
+			const title = document.querySelector("#pv-title").value.trim();
+			const res = await fetch(base + "previews", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "create", port, title }) });
+			pvStatus.textContent = res.ok ? "" : "Invalid port (1024-65535, excluding internal ports).";
+			pvStatus.dataset.tone = res.ok ? "neutral" : "error";
+			if (res.ok) { document.querySelector("#pv-port").value = ""; document.querySelector("#pv-title").value = ""; await loadPreviews(); }
+		};
+
+		// ===== Workspace Collaboration =====
+		const colDialog = document.querySelector("#collab-dialog");
+		const colStatus = document.querySelector("#col-status");
+		const colSshNote = document.querySelector("#collab-ssh-note");
+		const colOwned = document.querySelector("#col-owned-list");
+		const colInvited = document.querySelector("#col-invited-list");
+		const colInvitedHead = document.querySelector("#col-invited-heading");
+		const colStopWrap = document.querySelector("#col-stop-tasks-wrap");
+		async function loadCollab() {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			const res = await fetch(base + "collab", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "list" }) });
+			if (!res.ok) return;
+			const data = await res.json();
+			colSshNote.textContent = data.ssh_restricted ? t("sshRestrictedBanner") : t("sshAllowedBanner");
+			colOwned.replaceChildren();
+			for (const c of data.owned || []) {
+				if (c.status !== "active") continue;
+				const li = document.createElement("li"); li.className = "panel-item";
+				const left = document.createElement("div");
+				const s1 = document.createElement("strong"); s1.textContent = `${c.guest_username} · ${c.role}${c.allow_ssh ? " · SSH" : " · No SSH"}`;
+				const s2 = document.createElement("div"); s2.className = "muted mono"; s2.textContent = `${location.origin}${base}collab/${c.id}`;
+				left.append(s1, s2);
+				const acts = document.createElement("div"); acts.className = "panel-row";
+				const rev = document.createElement("button"); rev.type = "button"; rev.className = "quiet-button button--danger"; rev.textContent = "Revoke";
+				rev.onclick = async () => {
+					const rr = await fetch(base + "collab", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "revoke", id: c.id }) });
+					if (rr.ok) {
+						const info = await rr.json();
+						colStopWrap.hidden = !(info.running_tasks > 0 || info.busy);
+					}
+					await loadCollab();
+				};
+				acts.append(rev);
+				li.append(left, acts);
+				colOwned.append(li);
+			}
+			colInvited.replaceChildren();
+			const inv = data.invited_to || [];
+			colInvitedHead.hidden = !inv.length;
+			for (const c of inv) {
+				const li = document.createElement("li"); li.className = "panel-item";
+				const sp = document.createElement("span"); sp.textContent = `${c.owner_username || "owner"} · ${c.role}`;
+				const a = document.createElement("a"); a.className = "button button--tertiary"; a.href = `${base}collab/${c.id}`; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Join";
+				li.append(sp, a);
+				colInvited.append(li);
+			}
+		}
+		document.querySelector("#collab-btn").onclick = () => { colStopWrap.hidden = true; if (!colDialog.open) colDialog.showModal(); void loadCollab(); };
+		document.querySelector("#col-close").onclick = () => colDialog.close();
+		document.querySelector("#col-stop-tasks").onclick = async () => {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			await fetch(base + "collab", { method: "POST", body: new URLSearchParams({ handle: grant.handle, action: "stop_tasks" }) });
+			colStopWrap.hidden = true;
+			colStatus.textContent = "Stopped running tasks.";
+		};
+		document.querySelector("#col-invite").onclick = async () => {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			const guest = document.querySelector("#col-user").value.trim();
+			const role = document.querySelector("#col-role").value;
+			const allowSSH = document.querySelector("#col-ssh").checked;
+			let riskConfirmed = false;
+			if (role !== "viewer") {
+				if (!confirm(t("riskPrompt"))) return;
+				riskConfirmed = true;
+			}
+			const res = await fetch(base + "collab", {
+				method: "POST",
+				body: new URLSearchParams({
+					handle: grant.handle, action: "invite", guest_username: guest, role,
+					allow_ssh: String(allowSSH), risk_confirmed: String(riskConfirmed),
+				}),
+			});
+			colStatus.textContent = res.ok ? "" : "Invite failed (" + res.status + ")";
+			colStatus.dataset.tone = res.ok ? "neutral" : "error";
+			if (res.ok) { document.querySelector("#col-user").value = ""; await loadCollab(); }
+		};
+
 		let generation = 0;
 		let busy = false;
 		let signedOut = false;
@@ -145,6 +551,9 @@
 			grant.popup?.close();
 			if (mode === "embedded") {
 				dialog.close();
+				mountsDialog.close();
+				pvDialog.close();
+				colDialog.close();
 				keyId = "";
 				frame.remove();
 				bar.hidden = true;
@@ -199,7 +608,6 @@
 
 		document.querySelector("#leave").onclick = () => leave("embedded");
 		window.addEventListener("pagehide", disconnect);
-		// VOS clears localStorage on logout. A sibling tab may still hold a stale bridge snapshot.
 		window.addEventListener("storage", event => {
 			if (event.storageArea === localStorage && event.key === null) {
 				signedOut = true;
@@ -238,13 +646,10 @@
 		document.addEventListener("visibilitychange", resume);
 		window.addEventListener("focus", resume);
 		if (window.parent === window.top) {
-			// VOS may focus the shell instead of the embedded entry.
 			try {
 				window.top.addEventListener("focus", resume);
 				window.addEventListener("pagehide", () => window.top.removeEventListener("focus", resume));
-			} catch {
-				// Cross-origin hosts still deliver visibility changes.
-			}
+			} catch {}
 		}
 
 		async function openWorkspace(mode, reuse) {
@@ -360,7 +765,7 @@
 					schedule(mode, grant);
 					pending = null;
 					setStatus(separate ? "已在独立窗口打开，请保留此页面。" : "");
-					detach.textContent = "在独立窗口打开";
+					detach.textContent = t("windowBtn");
 					popup?.focus();
 				} catch (error) {
 					revoke(result.handle);
