@@ -1,0 +1,8 @@
+{
+	"version": "0.1.0",
+	"name": "ictrek.scheduler",
+	"title": "V-Scheduler",
+	"description": "V-Scheduler for Vi Roam",
+	"icon": "settings",
+	"requires": ["pi.providers"]
+}

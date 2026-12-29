@@ -36,10 +36,22 @@
 	<header class="session-bar" id="session-bar" hidden>
 		<span class="session-bar__title">Vi Roam</span>
 		<span class="session-bar__meta">跟随 VOS 登录状态</span>
+		<button class="quiet-button" id="models" type="button">V-Scheduler</button>
 		<button type="button" class="quiet-button session-bar__leave" id="detach">在独立窗口打开</button>
 		<button class="quiet-button" id="leave" type="button">退出工作台</button>
 	</header>
 	<iframe id="work" name="work" title="Pi Roam" hidden></iframe>
+	<dialog id="authorization">
+		<h2>连接 V-Scheduler</h2>
+		<p id="model-status" role="status"></p>
+		<a id="open-scheduler" href="/#/app/app-drawer/com.ictrek.v-scheduler/v-scheduler" target="_blank" rel="noopener">打开 V-Scheduler</a>
+		<a id="open-store" href="/#/app/app-store" target="_blank" rel="noopener" hidden>前往应用商店</a>
+		<p>授权将创建有效期 90 天的 Vi Roam 个人 Key。实例里的插件和命令可能读取它。关闭页面后仍可使用。</p>
+		<p>已有 Key 或使用第三方模型？打开 Coding → Settings → Global → V-Scheduler。</p>
+		<button class="button button--primary" id="connect-model">同意并连接</button>
+		<button class="quiet-button" id="revoke-model">撤销个人 Key</button>
+		<button class="quiet-button" id="skip-model">关闭</button>
+	</dialog>
 
 	<script>
 		const button = document.querySelector("#enter");
@@ -63,6 +75,50 @@
 		const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 		const base = "/app/com.ictrek.vi-roam/";
 		const grants = new Map();
+		const dialog = document.querySelector("#authorization");
+		const note = document.querySelector("#model-status");
+		const linkModel = document.querySelector("#connect-model");
+		const unlinkModel = document.querySelector("#revoke-model");
+		const openScheduler = document.querySelector("#open-scheduler");
+		const openStore = document.querySelector("#open-store");
+		let keyId = "";
+		async function models(action, first = false) {
+			const grant = grants.get("embedded");
+			if (!grant) return;
+			linkModel.disabled = unlinkModel.disabled = true;
+			try {
+				const response = await fetch(base+"scheduler", { method:"POST",body:new URLSearchParams({handle:grant.handle,action,id:keyId}) });
+				if (grants.get("embedded") !== grant) return;
+				if (!response.ok) throw Error();
+				const state = await response.json();
+				keyId = state.managed || "";
+				linkModel.hidden = state.bound && !keyId;
+				linkModel.textContent = keyId ? "续期并替换原 Key" : "同意并连接";
+				unlinkModel.hidden = !keyId;
+				const svc = state.status || (state.available ? "ready" : "unavailable");
+				openScheduler.hidden = svc === "not_installed";
+				openStore.hidden = svc === "ready";
+				const unreadyNote =
+					svc === "not_installed"
+						? "未安装 V-Scheduler，请前往应用商店安装，或使用第三方端点。"
+						: svc === "stopped"
+							? "V-Scheduler 已安装但未运行，请先启动后再授权，也可以使用第三方端点。"
+							: "本机服务未就绪，请在应用商店检查安装或启动状态，也可以使用第三方端点。";
+				note.textContent = state.bound ? (state.disabled ? "需要重新授权" : "已连接 · "+state.count+" 个模型，请在 Session defaults 中确认默认模型。")+(state.expires ? " · 到期 "+state.expires:"") : state.available ? "可连接本机服务，也可以跳过。" : unreadyNote;
+				const expiring = state.expires && Date.parse(state.expires) < Date.now()+7*86400000;
+				if(first && (state.bound && !expiring || sessionStorage.getItem("roam-skip") && !expiring))return;
+				linkModel.disabled = unlinkModel.disabled = false;
+				linkModel.disabled = !state.available;
+			} catch {
+				note.textContent = "连接失败。请确认 V-Scheduler 已安装并启动，或在设置中使用个人端点。";
+				if(first)return;
+			}
+			if(!dialog.open)dialog.showModal();
+		}
+		document.querySelector("#models").onclick=()=>models("status");
+		document.querySelector("#skip-model").onclick=()=>{sessionStorage.setItem("roam-skip","1");dialog.close();};
+		linkModel.onclick=()=>models("connect");
+		unlinkModel.onclick=()=>{if(confirm("撤销此 Vi Roam 个人 Key 并停止使用？"))models("revoke");};
 		let generation = 0;
 		let busy = false;
 		let signedOut = false;
@@ -87,6 +143,8 @@
 			revoke(grant.handle);
 			grant.popup?.close();
 			if (mode === "embedded") {
+				dialog.close();
+				keyId = "";
 				frame.remove();
 				bar.hidden = true;
 				entry.hidden = false;
@@ -293,6 +351,7 @@
 					form.remove();
 					const grant = { handle: result.handle, sub, popup };
 					grants.set(mode, grant);
+					if(mode==="embedded")void models("status",true);
 					schedule(mode, grant);
 					pending = null;
 					setStatus(separate ? "已在独立窗口打开，请保留此页面。" : "");

@@ -300,6 +300,8 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		sessions.leave(r.PostFormValue("handle"))
 		w.WriteHeader(204)
+	case "POST " + base + "scheduler":
+		schedulerAuthorization(w, r)
 	case "POST " + base + "renew":
 		if r.Header.Get("Origin") != platform {
 			w.WriteHeader(403)
