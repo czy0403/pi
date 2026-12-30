@@ -6,6 +6,20 @@
 
 内部候选包允许使用工作树改动。记录上游与 fork 提交、dirty 状态、包版本、架构、Profile 和完整镜像引用。先用真实 VOS 验证候选版本可顺序升级到正式版，禁止强制降级。候选包只用于内部正常安装或升级，不进入 GitHub Release 或商店。
 
+## Gateway 镜像
+
+Gateway 镜像使用 `FROM scratch`，同时承载 `/gateway`、`/mdns`、`/egress` 与 `/provisioner` 四个服务程序，必须为目标 Linux 架构的 `CGO_ENABLED=0` 静态二进制。不要手工分步执行 `go build` 后直接 `docker build`。
+
+在对应架构的 Linux 构建机上（或通过 `--arch` 指定 `arm64`/`amd64`），从 `ictrek.app` 目录运行统一构建脚本：
+
+```sh
+bash p0/gateway/build-gateway.sh --arch arm64 "vi-roam-gateway:$IMAGE_VERSION"
+```
+
+脚本会在临时目录中隔离源码并显式使用 `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build -trimpath` 编译四个程序，避免在源码树留下二进制或改写 `go.mod`/`go.sum`；构建前后都会运行 `p0/gateway/verify-gateway.py` 校验 ELF 架构、无 `PT_INTERP` 与 `DT_NEEDED` 动态依赖、常规文件及可执行权限、Compose `entrypoint` 一致性，并在同架构宿主上执行 `FROM scratch` 最小启动检查。`scripts/package.sh` 在打包候选包前也会自动调用同一校验，拦截动态链接或架构不匹配的 Gateway 镜像（仅在跨架构无仿真环境时可显式设 `GATEWAY_VERIFY_SKIP_EXEC=1`）。
+
+校验器自身的正/反向单元测试可随时执行：`python3 p0/gateway/test_verify_gateway.py`。
+
 ## 个人实例镜像
 
 在对应架构的 Linux 构建机上，从 Pi 仓库根目录执行。使用本机 Docker 引擎的 BuildKit，确保同一构建器能访问本地工具镜像。将 `IMAGE_VERSION` 设为本次实例版本。工具镜像只含 Node 和用户终端工具，可以按架构复用。更新基础镜像、工具或版本策略时重新构建并核实工具清单。

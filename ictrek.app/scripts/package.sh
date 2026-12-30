@@ -37,6 +37,11 @@ fi
 for image in "vi-roam-gateway:$version" "vi-roam:$instance"; do
   test "$(docker image inspect -f '{{.Architecture}}' "$image")" = arm64
 done
+gw_verify_args=(image "vi-roam-gateway:$version" --arch arm64 --compose "$out/files/docker-compose.yml")
+if [[ "${GATEWAY_VERIFY_SKIP_EXEC:-0}" = 1 ]]; then
+  gw_verify_args+=(--skip-exec)
+fi
+python3 p0/gateway/verify-gateway.py "${gw_verify_args[@]}"
 export VOS_PROJECT_COMPOSE_NAME=$project VOS_HOST_GW_IP=172.20.0.1 VOS_APP_STORAGE_PATH=/tmp/vi-roam-check VOS_PROJECT_DATA_PATH=/tmp/vi-roam-check/projects/$project
 docker compose -p vi-roam-check -f "$out/files/docker-compose.yml" --profile arm-cpu config -q
 docker compose -p "$project" -f "$out/files/projects/vi-roam-instance/docker-compose.yml" config -q
