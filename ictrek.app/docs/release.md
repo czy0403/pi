@@ -1,6 +1,6 @@
 # Vi Roam 发布与升级
 
-这是发布设计，尚未配置发布工作流。以 VAI 的 [应用发布规则](../../../README.md) 与当前挂载的 VOS 规范为准。
+已落地通用发布流水线脚本与工作流（`ictrek.app/scripts/build_images.sh`、`ictrek.app/scripts/feishu_release.py`、`ictrek.app/scripts/update_version.sh`、`.github/workflows/vos-release.yml` 及单测 `ictrek.app/scripts/test_release_pipeline.py`）。实际发布仍以 VAI 的 [应用发布规则](../../../README.md) 与当前授权范围为准。
 
 ## 候选验收
 
@@ -43,13 +43,37 @@ docker run --rm -i --pull=never --init --network none --cap-drop ALL \
 
 验证命令用全新容器检查预装工具、本机守护进程、离线启动、三个托管插件和登录链接生成。不要挂载真实 Home 或业务目录。输出的 `/opt/pi` 字节数只衡量应用目录，整镜像体积以同架构的 `docker image inspect` 为准。继续用 `ictrek.app/scripts/inventory.sh` 核实清单和 SBOM，并按候选流程在 VOS 验证持久化、终端和会话恢复。
 
+## 统一镜像构建、推送与飞书登记
+
+在对应架构的 Linux 构建机上（同步本地已提交源码后），可使用统一脚本封装构建、校验、推送与飞书登记：
+
+```sh
+# 仅本地构建并校验（默认不推送、不写飞书）
+bash ictrek.app/scripts/build_images.sh --target amd --version 0.1.0
+bash ictrek.app/scripts/build_images.sh --target arm --version 0.1.0
+
+# 仅重建单个受影响组件
+bash ictrek.app/scripts/build_images.sh --target arm --gateway-only --version 0.1.0
+
+# 正式推送并在远端 manifest 校验通过后登记到飞书发布表（须具备写权限 ~/.feishu.json）
+bash ictrek.app/scripts/build_images.sh --target amd --version 0.1.0 --push --feishu
+bash ictrek.app/scripts/build_images.sh --target arm --version 0.1.0 --push --feishu
+```
+
+- 默认飞书页签映射与 `ictrek.app/scripts/package.sh` 一致：`amd` → `AMD_with_cuda`，`arm` → `ARM_with_cuda`（可用 `--sheet` 覆盖或重复指定）；组件列为 `vi-roam-gateway` 与 `vi-roam`，表格固定 ID 为 `Htotsn3oahO1zxt73YMcaB1zn8e`。
+- `feishu_release.py` 仅允许使用写权限 `~/.feishu.json`，显式拒绝只读打包凭据 `.feishu.components.json`；新组件列只追加在从 B 列开始的连续组件块之后，日期行统一规范为 `YYYYMMDD`。
+- `build_images.sh` 不修改 `ictrek.app/VERSION`；推送与写飞书均为显式开关，且 `--feishu` 必须与 `--push` 或 `--feishu-only` 联用，确保先通过 `docker manifest inspect` 验证远端可拉取。
+
 ## 正式交付
 
-1. 核对应用 ID、已发布版本和历史标签。版本源为 ictrek.app/VERSION，首发计划 0.1.0，工作流触发标签示例 app-vi-roam-v0.1.0。关于页面及发布说明同时展示产品版本、上游版本和提交标识。
-2. 首发前核对中央发布器白名单、受保护环境、发布凭据、应用清单和 VAI 引用。父仓操作及对外写入遵循当次授权范围。
-3. 使用已提交源码，在对应远程主机构建受影响的 vi-roam 与 vi-roam-gateway 镜像。按 Profile 分别验证和记录飞书镜像列，未变组件仅复用已验证的引用。检查子项目模板使用的镜像。
-4. 经应用版本脚本和 VAI 工作流模板触发 GitHub Actions，生成标准 pull 包。核查最终内部归档、离线启动检查及各架构安装结果。首版不提供含镜像的离线安装包。
-5. 验证正式 GitHub Release、可下载资产、中央发布结果、商店 stable 渠道及安装版本。更新中英文使用文档，记录实际交付结果。
+1. **版本与触发脚本**：版本源为 `ictrek.app/VERSION`（当前 `0.1.0`），触发标签前缀统一为 `vos-vi-roam-v`（与 VAI 发布模板对齐）。正式发版在本地干净分支执行 `bash ictrek.app/scripts/update_version.sh current`（首发 `0.1.0`）或 `patch|minor|major|<X.Y.Z>`；脚本检查本地与远端均不存在 `vos-vi-roam-v<version>` 和 `v<version>` 后，仅创建并推送 `vos-vi-roam-v<version>`。
+2. **GitHub Actions 流水线**：`.github/workflows/vos-release.yml` 监听 `vos-vi-roam-v*`，依次执行自测、写入只读 `$HOME/.feishu.components.json`、运行 `REQUIRE_DOCKER_CONFIG=1 bash ictrek.app/scripts/package.sh` 生成 `vi-roam_<version>_pull.tar`、生成含产品版本/上游 Pi Roam 版本/源码提交的 Release Notes 并通过 `gh api` 创建公开 `v<version>` 标签与 GitHub Release，最后调用固定提交的 `ictrektech/V-Scheduler/.github/actions/request-vos` 附加集中发布请求。
+3. **首次正式发布前待完成项（需外部权限或授权）**：
+   - 确认目标发布仓库（当前 `origin` 为个人仓库 `czy0403/pi.git`；正式发布需迁入 `ictrektech` 组织仓库并纳入 VAI `main` 的 `.gitmodules`）。
+   - 在目标发布仓库配置只读飞书 Secret：`FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`（无需任何商店凭据或 PAT）。
+   - 在 `x86_64` 与 `arm64` 构建机上使用已提交源码执行 `build_images.sh --push --feishu`，确认双架构镜像可拉取且飞书两页签均已登记最新不可变标签。
+   - 核对 `v0.1.0` 在目标仓库未被占用后触发 `vos-vi-roam-v0.1.0`，确认 GitHub Release 资产、集中发布器回下载与商店 `stable` 渠道版本。
+   - 正式版安装验证后，补齐中英文飞书用户使用指南及对应语言完整 VOS 外壳截图。
 
 ## 已有实例
 
@@ -57,6 +81,6 @@ docker run --rm -i --pull=never --init --network none --cap-drop ALL \
 
 ## 标签兼容性
 
-[工作流模板](../../../templates/vos-release.yml)用 v 加应用版本创建公开 Release，[共享请求动作](../../../V-Scheduler/.github/actions/request-vos/action.yml)按同一格式验证。因此 app-vi-roam-v0.1.0 只触发流水线，当前公开标签仍为 v0.1.0。正式发布前核实目标仓库标签归属、上游同步冲突和工作流触发范围。若历史标签指向不同提交，禁止移动或覆盖。首发标签可用性尚未验证。
+[工作流模板](../../../templates/vos-release.yml)用 v 加应用版本创建公开 Release，[共享请求动作](../../../V-Scheduler/.github/actions/request-vos/action.yml)按同一格式验证。因此 `vos-vi-roam-v0.1.0` 只触发流水线，公开标签仍为 `v0.1.0`；流水线通过 `gh api` 创建公开标签，避免本地重复打标。上游仓库已存在 `v0.10.0`～`v0.19.2` 等标签，但 `v0.1.0` 尚未使用；正式发布前需在目标组织仓库再次核实标签归属与 `build-binaries.yml`/`ci.yml` 的触发范围。若历史标签指向不同提交，禁止移动或覆盖。
 
 若计划的公开标签已被其他发布占用，选择未占用且符合 VOS 升级顺序的独立产品版本，同步更新包版本、触发标签和公开标签。保留所有历史标签及产物。
