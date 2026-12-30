@@ -487,6 +487,51 @@ func (s *instanceStore) getByDNS(dnsName string) (instanceRecord, bool, error) {
 	return instanceRecord{}, false, rows.Err()
 }
 
+// getBySubPrefix looks up a single instance by its 8-char lowercase hex sub_digest prefix.
+// Fails closed if zero or more than one instance matches.
+func (s *instanceStore) getBySubPrefix(hex8 string) (instanceRecord, bool, error) {
+	if !remoteHex8Re.MatchString(hex8) {
+		return instanceRecord{}, false, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT `+instanceSelectCols+` FROM instances WHERE substr(lower(sub_digest), 1, 8) = ? LIMIT 2`,
+		strings.ToLower(hex8),
+	)
+	if err != nil {
+		return instanceRecord{}, false, err
+	}
+	defer rows.Close()
+	var matched instanceRecord
+	count := 0
+	for rows.Next() {
+		rec, err := scanInstance(rows.Scan)
+		if err != nil {
+			return instanceRecord{}, false, err
+		}
+		matched = rec
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return instanceRecord{}, false, err
+	}
+	if count != 1 {
+		return instanceRecord{}, false, nil
+	}
+	return matched, true, nil
+}
+
+func (s *instanceStore) hasPreviewByOwnerPrefix(hex8 string) bool {
+	if !remoteHex8Re.MatchString(hex8) {
+		return false
+	}
+	var cnt int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM previews WHERE enabled = 1 AND substr(lower(owner_sub_digest), 1, 8) = ?`,
+		strings.ToLower(hex8),
+	).Scan(&cnt)
+	return err == nil && cnt > 0
+}
+
 func (s *instanceStore) listInstances() ([]instanceRecord, error) {
 	rows, err := s.db.Query(`SELECT ` + instanceSelectCols + ` FROM instances ORDER BY created_at ASC`)
 	if err != nil {

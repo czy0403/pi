@@ -36,6 +36,7 @@ type previewLease struct {
 	previewID      string
 	composeProject string
 	previewHost    string
+	platformOrigin string
 	port           int
 	userSub        string
 	username       string
@@ -59,8 +60,18 @@ var previewSessions = &previewRegistry{
 var previewTickets = vault{items: make(map[string]grant)}
 
 func (r *previewRegistry) start(c credentials, info userInfoResult, pv previewRecord) (string, string) {
+	return r.startForHost(c, info, pv, pv.PreviewHost, platform)
+}
+
+func (r *previewRegistry) startForHost(c credentials, info userInfoResult, pv previewRecord, externalHost, platformOrigin string) (string, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if externalHost == "" {
+		externalHost = pv.PreviewHost
+	}
+	if platformOrigin == "" {
+		platformOrigin = platform
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ttl := time.Duration(c.Expires) * time.Second
 	l := &previewLease{
@@ -68,7 +79,8 @@ func (r *previewRegistry) start(c credentials, info userInfoResult, pv previewRe
 		handle:         rand.Text(),
 		previewID:      pv.ID,
 		composeProject: pv.ComposeProject,
-		previewHost:    pv.PreviewHost,
+		previewHost:    externalHost,
+		platformOrigin: platformOrigin,
 		port:           pv.Port,
 		userSub:        info.Sub,
 		username:       info.Username,
@@ -197,7 +209,7 @@ func (r *previewRegistry) renew(handle, sub string) bool {
 
 // Owner management API for previews (POST /app/com.ictrek.vi-roam/previews).
 func handlePreviewManage(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != platform {
+	if _, ok := resolvePortalOrigin(r); !ok {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -348,7 +360,8 @@ func handlePreviewPortal(w http.ResponseWriter, r *http.Request) bool {
 		return true
 
 	case r.Method == http.MethodPost && path == base+"preview-exchange":
-		if r.Header.Get("Origin") != platform || r.Header.Get("Content-Type") != "application/json" {
+		originCtx, originOK := resolvePortalOrigin(r)
+		if !originOK || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -385,20 +398,22 @@ func handlePreviewPortal(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
-		id, handle := previewSessions.start(authCreds, info, pv)
+		externalHost := originCtx.previewHostFor(pv)
+		id, handle := previewSessions.startForHost(authCreds, info, pv, externalHost, originCtx.Origin)
 		ticket := previewTickets.put(id, 30*time.Second)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ticket":       ticket,
 			"handle":       handle,
-			"preview_host": pv.PreviewHost,
+			"preview_host": externalHost,
+			"is_remote":    originCtx.IsRemote,
 			"port":         pv.Port,
 			"title":        pv.Title,
 		})
 		return true
 
 	case r.Method == http.MethodPost && path == base+"preview-renew":
-		if r.Header.Get("Origin") != platform {
+		if _, ok := resolvePortalOrigin(r); !ok {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -411,7 +426,7 @@ func handlePreviewPortal(w http.ResponseWriter, r *http.Request) bool {
 		return true
 
 	case r.Method == http.MethodPost && path == base+"preview-leave":
-		if r.Header.Get("Origin") != platform {
+		if _, ok := resolvePortalOrigin(r); !ok {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -463,38 +478,59 @@ func handlePreviewHost(w http.ResponseWriter, r *http.Request) bool {
 	if !strings.Contains(hostOnly, "-preview.local") && !strings.HasPrefix(hostOnly, "pv-") {
 		return false
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.TLS == nil || !store.hasPreviewDNS(r.TLS.ServerName) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.WriteHeader(http.StatusMisdirectedRequest)
 		return true
 	}
+	servePreviewRequest(w, r, r.Host, platform, false)
+	return true
+}
+
+// Serves isolated preview traffic on :8081 for <device-id>--p-<8hex>.d.<domain> via vos-console relay.
+func handleRemotePreviewHost(w http.ResponseWriter, r *http.Request, sub remoteSubHost) {
+	if store == nil || !store.hasPreviewByOwnerPrefix(sub.SubPrefix) {
+		w.WriteHeader(http.StatusMisdirectedRequest)
+		return
+	}
+	servePreviewRequest(w, r, sub.ExternalHost, sub.ParentOrigin, true)
+}
+
+func servePreviewRequest(w http.ResponseWriter, r *http.Request, externalHost, parentOrigin string, remoteMode bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path == "/_preview/reachable" {
-		if r.Method != http.MethodGet || r.Header.Get("Origin") != platform {
+		if r.Method != http.MethodGet || r.Header.Get("Origin") != parentOrigin {
 			w.WriteHeader(http.StatusForbidden)
-			return true
+			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", platform)
+		w.Header().Set("Access-Control-Allow-Origin", parentOrigin)
+		if remoteMode {
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Vary", "Origin")
+		}
 		w.WriteHeader(http.StatusNoContent)
-		return true
+		return
 	}
 	if r.URL.Path == "/_preview/start" {
-		if r.Method != http.MethodPost || r.Header.Get("Origin") != platform {
+		if r.Method != http.MethodPost || r.Header.Get("Origin") != parentOrigin {
 			w.WriteHeader(http.StatusForbidden)
-			return true
+			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		id := previewTickets.get(r.PostFormValue("ticket"), true)
 		l := previewSessions.current(id)
-		if l == nil || !strings.EqualFold(l.previewHost, r.Host) {
+		if l == nil || !strings.EqualFold(l.previewHost, externalHost) {
 			w.WriteHeader(http.StatusForbidden)
-			return true
+			return
 		}
 		if _, allowed, err := store.checkPreviewAccess(l.previewID, l.userSub, l.username); err != nil || !allowed {
 			previewSessions.leave(l.handle)
 			w.WriteHeader(http.StatusForbidden)
-			return true
+			return
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name:        previewCookiePrefix + rand.Text(),
@@ -505,32 +541,32 @@ func handlePreviewHost(w http.ResponseWriter, r *http.Request) bool {
 			SameSite:    http.SameSiteNoneMode,
 			Partitioned: true,
 		})
-		w.Header().Set("Location", "https://"+l.previewHost+"/")
+		w.Header().Set("Location", "https://"+externalHost+"/")
 		w.WriteHeader(http.StatusSeeOther)
-		return true
+		return
 	}
 
-	l := previewSessions.activeForHost(r, r.Host)
+	l := previewSessions.activeForHost(r, externalHost)
 	if l == nil {
 		w.WriteHeader(http.StatusUnauthorized)
-		return true
+		return
 	}
 	info, ok := authorizedFor(l.creds.Access, l.userSub)
 	if !ok {
 		previewSessions.leave(l.handle)
 		w.WriteHeader(http.StatusUnauthorized)
-		return true
+		return
 	}
 	pv, allowed, err := store.checkPreviewAccess(l.previewID, info.Sub, l.username)
 	if err != nil || !allowed || !validPreviewPort(pv.Port) {
 		previewSessions.leave(l.handle)
 		w.WriteHeader(http.StatusForbidden)
-		return true
+		return
 	}
 	inst, found, err := store.getByProject(pv.ComposeProject)
 	if err != nil || !found {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(l.ctx, cancel)
@@ -538,9 +574,9 @@ func handlePreviewHost(w http.ResponseWriter, r *http.Request) bool {
 	defer cancel()
 	r = r.WithContext(ctx)
 	if r.Header.Get("Upgrade") != "" {
-		if !strings.EqualFold(r.Header.Get("Origin"), "https://"+l.previewHost) {
+		if !strings.EqualFold(r.Header.Get("Origin"), "https://"+externalHost) {
 			w.WriteHeader(http.StatusForbidden)
-			return true
+			return
 		}
 		leaseID := l.id
 		previewID := l.previewID
@@ -573,8 +609,7 @@ func handlePreviewHost(w http.ResponseWriter, r *http.Request) bool {
 			}
 		}()
 	}
-	previewProxyFor(inst, l.previewHost, pv.Port).ServeHTTP(w, r)
-	return true
+	previewProxyFor(inst, externalHost, pv.Port).ServeHTTP(w, r)
 }
 
 const previewLaunchHTML = `<!doctype html>
@@ -622,7 +657,14 @@ window.addEventListener("pagehide", stopGrant);
 async function openPreview(){
   openBtn.disabled = true; status.textContent = "正在验证 VOS 身份…"; status.dataset.tone = "neutral";
   try {
-    const vos = window.vos_platform;
+    const vos = await new Promise((resolve) => {
+      if (window.vos_platform) return resolve(window.vos_platform);
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        if (window.vos_platform) { clearInterval(iv); resolve(window.vos_platform); }
+        else if (Date.now() - t0 >= 3000) { clearInterval(iv); resolve(null); }
+      }, 50);
+    });
     if(!vos) throw Error("请在 VOS 中打开此预览链接。");
     const { user } = await vos.getState();
     if(!user?.sub) throw Error("未登录 VOS。");

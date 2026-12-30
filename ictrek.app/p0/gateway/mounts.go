@@ -189,7 +189,7 @@ func reconcileInstanceMounts(ctx context.Context, inst instanceRecord, userSub, 
 }
 
 func handleExternalMounts(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != platform {
+	if _, ok := resolvePortalOrigin(r); !ok {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

@@ -15,6 +15,7 @@ services:
     environment:
       ROAM_HOST: ${ROAM_HOST:-__ROAM_HOST__}
       PLATFORM_HOST: ${PLATFORM_HOST:-__VOS_HOST__}
+      PLATFORM_ORIGINS: ${PLATFORM_ORIGINS:-}
       VI_ROAM_VERSION: __APP_VERSION__
       EXT_RO_1_NAME: ${EXT_RO_1_NAME:-}
       EXT_RO_2_NAME: ${EXT_RO_2_NAME:-}

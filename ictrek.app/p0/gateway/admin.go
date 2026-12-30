@@ -284,7 +284,7 @@ func handleAdminRoutes(w http.ResponseWriter, r *http.Request) bool {
 		return true
 
 	case "POST " + base + "admin/exchange":
-		if r.Header.Get("Origin") != platform || r.Header.Get("Content-Type") != "application/json" {
+		if _, ok := resolvePortalOrigin(r); !ok || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -330,7 +330,7 @@ func handleAdminRoutes(w http.ResponseWriter, r *http.Request) bool {
 		return true
 
 	case "POST " + base + "admin/leave":
-		if r.Header.Get("Origin") != platform {
+		if _, ok := resolvePortalOrigin(r); !ok {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -340,18 +340,22 @@ func handleAdminRoutes(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
-	// All /admin/api/* endpoints require Origin == platform and an active, live-verified admin handle.
+	// All /admin/api/* endpoints require a verified LAN or remote VOS Origin and an active admin handle.
 	if !strings.HasPrefix(path, base+"admin/api/") {
 		http.NotFound(w, r)
 		return true
 	}
-	if r.Header.Get("Origin") != "" && r.Header.Get("Origin") != platform {
-		w.WriteHeader(http.StatusForbidden)
-		return true
+	if r.Header.Get("Origin") != "" {
+		if _, ok := resolvePortalOrigin(r); !ok {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
 	}
-	if r.Method != http.MethodGet && r.Header.Get("Origin") != platform {
-		w.WriteHeader(http.StatusForbidden)
-		return true
+	if r.Method != http.MethodGet {
+		if _, ok := resolvePortalOrigin(r); !ok {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
 	}
 	admin, ok := adminSessions.authenticate(r.Header.Get("X-Admin-Handle"))
 	if !ok {
@@ -667,14 +671,15 @@ var ensureBackendWithOptsFn = callProvisionerEnsureWithOpts
 func callProvisionerEnsureWithOpts(ctx context.Context, inst instanceRecord, redeploy bool) error {
 	cpus, memMB, pids := inst.normalizedLimits()
 	payload := map[string]any{
-		"project":       inst.ComposeProject,
-		"roam_host":     inst.RoamHost,
-		"platform_host": strings.TrimPrefix(platform, "https://"),
-		"cpus":          cpus,
-		"mem_limit_mb":  memMB,
-		"pids_limit":    pids,
-		"ext_mounts":    buildEnsureExtMounts(inst.ComposeProject),
-		"redeploy":      redeploy,
+		"project":          inst.ComposeProject,
+		"roam_host":        inst.RoamHost,
+		"platform_host":    strings.TrimPrefix(platform, "https://"),
+		"platform_origins": trustedPlatformOriginsCSV(),
+		"cpus":             cpus,
+		"mem_limit_mb":     memMB,
+		"pids_limit":       pids,
+		"ext_mounts":       buildEnsureExtMounts(inst.ComposeProject),
+		"redeploy":         redeploy,
 	}
 	body, _ := json.Marshal(payload)
 	client := &http.Client{

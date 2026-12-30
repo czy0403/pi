@@ -29,10 +29,30 @@ const (
 )
 
 var (
-	projectPattern   = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
-	hostPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
-	mountNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	projectPattern       = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
+	hostPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
+	originItemPattern    = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]{0,120}[a-z0-9](:[0-9]{2,5})?$`)
+	mountNamePattern     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
+
+func validPlatformOriginsCSV(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > 1024 {
+		return false
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 8 {
+		return false
+	}
+	for _, p := range parts {
+		if !originItemPattern.MatchString(strings.ToLower(strings.TrimSpace(p))) {
+			return false
+		}
+	}
+	return true
+}
 
 type provisioner struct {
 	apiBase      string
@@ -427,14 +447,15 @@ type extSlotSpec struct {
 }
 
 type ensureRequest struct {
-	Project      string        `json:"project"`
-	RoamHost     string        `json:"roam_host"`
-	PlatformHost string        `json:"platform_host"`
-	CPUs         float64       `json:"cpus,omitempty"`
-	MemLimitMB   int           `json:"mem_limit_mb,omitempty"`
-	PidsLimit    int           `json:"pids_limit,omitempty"`
-	ExtMounts    []extSlotSpec `json:"ext_mounts,omitempty"`
-	Redeploy     bool          `json:"redeploy,omitempty"`
+	Project         string        `json:"project"`
+	RoamHost        string        `json:"roam_host"`
+	PlatformHost    string        `json:"platform_host"`
+	PlatformOrigins string        `json:"platform_origins,omitempty"`
+	CPUs            float64       `json:"cpus,omitempty"`
+	MemLimitMB      int           `json:"mem_limit_mb,omitempty"`
+	PidsLimit       int           `json:"pids_limit,omitempty"`
+	ExtMounts       []extSlotSpec `json:"ext_mounts,omitempty"`
+	Redeploy        bool          `json:"redeploy,omitempty"`
 }
 
 func validateExtMountPath(src string) bool {
@@ -455,6 +476,9 @@ func buildDeployEnv(req ensureRequest) (map[string]string, error) {
 	}
 	if req.PlatformHost != "" {
 		envVars["PLATFORM_HOST"] = req.PlatformHost
+	}
+	if req.PlatformOrigins != "" {
+		envVars["PLATFORM_ORIGINS"] = req.PlatformOrigins
 	}
 	if req.CPUs > 0 {
 		if req.CPUs < 0.5 || req.CPUs > 32 {
@@ -631,7 +655,8 @@ func (p *provisioner) handler() http.Handler {
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req) != nil ||
 			!projectPattern.MatchString(req.Project) ||
 			!hostPattern.MatchString(req.RoamHost) ||
-			(req.PlatformHost != "" && !hostPattern.MatchString(req.PlatformHost)) {
+			(req.PlatformHost != "" && !hostPattern.MatchString(req.PlatformHost)) ||
+			!validPlatformOriginsCSV(req.PlatformOrigins) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

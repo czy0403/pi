@@ -106,10 +106,26 @@ func controlClientFor(inst instanceRecord, timeout time.Duration) *http.Client {
 var piBearer = regexp.MustCompile(`^Bearer [A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}$`)
 
 func rewriteInstanceRequest(targetHost string) func(*httputil.ProxyRequest) {
+	return rewriteInstanceRequestForExternal(targetHost, targetHost)
+}
+
+func rewriteInstanceRequestForExternal(targetHost, externalHost string) func(*httputil.ProxyRequest) {
 	return func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme = "http"
 		p.Out.URL.Host = "instance"
 		p.Out.Host = targetHost
+		if externalHost != "" && !strings.EqualFold(externalHost, targetHost) {
+			extOrigin := "https://" + externalHost
+			targetOrigin := "https://" + targetHost
+			if strings.EqualFold(p.In.Header.Get("Origin"), extOrigin) {
+				p.Out.Header.Set("Origin", targetOrigin)
+			}
+			if ref := p.In.Header.Get("Referer"); strings.HasPrefix(strings.ToLower(ref), strings.ToLower(extOrigin)+"/") {
+				p.Out.Header.Set("Referer", targetOrigin+ref[len(extOrigin):])
+			} else if strings.EqualFold(ref, extOrigin) {
+				p.Out.Header.Set("Referer", targetOrigin)
+			}
+		}
 		if !piBearer.MatchString(p.In.Header.Get("Authorization")) || len(p.In.Header.Values("Authorization")) != 1 {
 			p.Out.Header.Del("Authorization")
 		}
@@ -124,12 +140,42 @@ func stripInstanceCookies(res *http.Response) error {
 	return nil
 }
 
+func modifyInstanceResponse(targetHost, externalHost, parentOrigin string) func(*http.Response) error {
+	return func(res *http.Response) error {
+		if err := stripInstanceCookies(res); err != nil {
+			return err
+		}
+		if externalHost != "" && !strings.EqualFold(externalHost, targetHost) {
+			targetPrefix := "https://" + targetHost
+			extPrefix := "https://" + externalHost
+			if loc := res.Header.Get("Location"); strings.HasPrefix(strings.ToLower(loc), strings.ToLower(targetPrefix)) {
+				rest := loc[len(targetPrefix):]
+				if rest == "" || strings.HasPrefix(rest, "/") {
+					res.Header.Set("Location", extPrefix+rest)
+				}
+			}
+		}
+		if parentOrigin != "" {
+			if csp := res.Header.Get("Content-Security-Policy"); csp != "" {
+				res.Header.Set("Content-Security-Policy", rewriteInstanceCSP(csp, targetHost, externalHost, parentOrigin))
+			} else {
+				res.Header.Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+			}
+		}
+		return nil
+	}
+}
+
 func proxyFor(inst instanceRecord) *httputil.ReverseProxy {
+	return proxyForExternal(inst, inst.RoamHost, platform)
+}
+
+func proxyForExternal(inst instanceRecord, externalHost, parentOrigin string) *httputil.ReverseProxy {
 	sockPath := filepath.Join(inst.socketDir(legacyBridgeDir, instancesDir), "web")
 	return &httputil.ReverseProxy{
 		Transport:      unixTransport(sockPath, 20*time.Second),
-		Rewrite:        rewriteInstanceRequest(inst.RoamHost),
-		ModifyResponse: stripInstanceCookies,
+		Rewrite:        rewriteInstanceRequestForExternal(inst.RoamHost, externalHost),
+		ModifyResponse: modifyInstanceResponse(inst.RoamHost, externalHost, parentOrigin),
 	}
 }
 
@@ -441,13 +487,15 @@ func obtain(form url.Values, expectedSub string) (credentials, userInfoResult, b
 }
 
 type lease struct {
-	id, handle string
-	sub        string
-	subDigest  string
-	instance   instanceRecord
-	isGuest    bool
-	collabID   string
-	collabRole string
+	id, handle     string
+	sub            string
+	subDigest      string
+	instance       instanceRecord
+	activeHost     string
+	platformOrigin string
+	isGuest        bool
+	collabID       string
+	collabRole     string
 	credentials
 	until, refreshAt time.Time
 	refreshing       bool
@@ -474,28 +522,44 @@ func (l *lease) update(c credentials, now time.Time) {
 }
 
 func (s *registry) start(c credentials, sub string, inst instanceRecord) (string, string) {
-	return s.startWithCollab(c, sub, inst, false, "", "")
+	return s.startWithOptions(c, sub, inst, inst.RoamHost, platform, false, "", "")
+}
+
+func (s *registry) startForHost(c credentials, sub string, inst instanceRecord, activeHost, platformOrigin string) (string, string) {
+	return s.startWithOptions(c, sub, inst, activeHost, platformOrigin, false, "", "")
 }
 
 func (s *registry) startCollab(c credentials, sub string, inst instanceRecord, collabID, role string) (string, string) {
-	return s.startWithCollab(c, sub, inst, true, collabID, role)
+	return s.startWithOptions(c, sub, inst, inst.RoamHost, platform, true, collabID, role)
 }
 
-func (s *registry) startWithCollab(c credentials, sub string, inst instanceRecord, isGuest bool, collabID, role string) (string, string) {
+func (s *registry) startCollabForHost(c credentials, sub string, inst instanceRecord, activeHost, platformOrigin, collabID, role string) (string, string) {
+	return s.startWithOptions(c, sub, inst, activeHost, platformOrigin, true, collabID, role)
+}
+
+func (s *registry) startWithOptions(c credentials, sub string, inst instanceRecord, activeHost, platformOrigin string, isGuest bool, collabID, role string) (string, string) {
 	s.Lock()
 	defer s.Unlock()
+	if activeHost == "" {
+		activeHost = inst.RoamHost
+	}
+	if platformOrigin == "" {
+		platformOrigin = platform
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &lease{
-		id:         rand.Text(),
-		handle:     rand.Text(),
-		sub:        sub,
-		subDigest:  digestSub(sub),
-		instance:   inst,
-		isGuest:    isGuest,
-		collabID:   collabID,
-		collabRole: role,
-		ctx:        ctx,
-		cancel:     cancel,
+		id:             rand.Text(),
+		handle:         rand.Text(),
+		sub:            sub,
+		subDigest:      digestSub(sub),
+		instance:       inst,
+		activeHost:     activeHost,
+		platformOrigin: platformOrigin,
+		isGuest:        isGuest,
+		collabID:       collabID,
+		collabRole:     role,
+		ctx:            ctx,
+		cancel:         cancel,
 	}
 	l.update(c, time.Now())
 	s.byID[l.id], s.byHandle[l.handle] = l, l
@@ -649,7 +713,8 @@ func portal(w http.ResponseWriter, r *http.Request) {
 	if handleAdminRoutes(w, r) {
 		return
 	}
-	cspTarget := workspaceCSPOrigin()
+	pctx := resolvePortalContext(r)
+	cspTarget := pctx.cspTarget()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'; style-src 'self'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self' "+cspTarget+"; frame-src "+cspTarget+"; form-action "+cspTarget)
@@ -661,7 +726,7 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vi Roam</title><h1>已连接工作台</h1><p>请关闭此标签页或切回原页面。系统会自动重新检测并继续授权。</p></html>`)
 	case "GET " + base + "standalone", "GET " + base + "callback":
-		http.Redirect(w, r, platform+"/#/app/app-drawer/com.ictrek.vi-roam/workspace", http.StatusSeeOther)
+		http.Redirect(w, r, pctx.Origin+"/#/app/app-drawer/com.ictrek.vi-roam/workspace", http.StatusSeeOther)
 	case "GET " + base:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, strings.ReplaceAll(string(page), "__ROAM_HOST__", host))
@@ -672,7 +737,7 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "font/woff2")
 		w.Write(niphraSans)
 	case "POST " + base + "leave":
-		if r.Header.Get("Origin") != platform {
+		if _, ok := resolvePortalOrigin(r); !ok {
 			w.WriteHeader(403)
 			return
 		}
@@ -688,7 +753,7 @@ func portal(w http.ResponseWriter, r *http.Request) {
 	case "POST " + base + "mounts":
 		handleExternalMounts(w, r)
 	case "POST " + base + "renew":
-		if r.Header.Get("Origin") != platform {
+		if _, ok := resolvePortalOrigin(r); !ok {
 			w.WriteHeader(403)
 			return
 		}
@@ -711,7 +776,8 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	case "POST " + base + "exchange":
-		if r.Header.Get("Origin") != platform || r.Header.Get("Content-Type") != "application/json" {
+		originCtx, originOK := resolvePortalOrigin(r)
+		if !originOK || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(403)
 			return
 		}
@@ -743,15 +809,19 @@ func portal(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
 			return
 		}
+		externalHost := originCtx.workspaceHostFor(inst)
 		w.Header().Set("Content-Type", "application/json")
-		id, handle := sessions.start(auth, info.Sub, inst)
+		id, handle := sessions.startForHost(auth, info.Sub, inst, externalHost, originCtx.Origin)
 		if store != nil {
-			store.recordAudit(digestSub(info.Sub), info.Username, "owner", "auth.login", inst.ComposeProject, "ok", nil)
+			store.recordAudit(digestSub(info.Sub), info.Username, "owner", "auth.login", inst.ComposeProject, "ok", map[string]any{
+				"remote": originCtx.IsRemote,
+			})
 		}
-		json.NewEncoder(w).Encode(map[string]string{
+		json.NewEncoder(w).Encode(map[string]any{
 			"ticket":    tickets.put(id, 30*time.Second),
 			"handle":    handle,
-			"roam_host": inst.RoamHost,
+			"roam_host": externalHost,
+			"is_remote": originCtx.IsRemote,
 		})
 	default:
 		http.NotFound(w, r)
@@ -759,14 +829,20 @@ func portal(w http.ResponseWriter, r *http.Request) {
 }
 
 // Each window can release its own grant without overwriting another window's
-// cookie. Strictly match the target workspace host to enforce cross-user isolation.
+// cookie. Strictly match the target workspace host to enforce cross-user and LAN/remote isolation.
 func (s *registry) activeForHost(r *http.Request, targetHost string) (*lease, string, context.Context) {
 	cookies := r.Cookies()
 	for i := len(cookies) - 1; i >= 0; i-- {
 		c := cookies[i]
 		if strings.HasPrefix(c.Name, gate+"-") {
-			if l, token, ctx := s.currentLease(c.Value); token != "" && strings.EqualFold(l.instance.RoamHost, targetHost) {
-				return l, token, ctx
+			if l, token, ctx := s.currentLease(c.Value); token != "" {
+				boundHost := l.activeHost
+				if boundHost == "" {
+					boundHost = l.instance.RoamHost
+				}
+				if strings.EqualFold(boundHost, targetHost) {
+					return l, token, ctx
+				}
 			}
 		}
 	}
@@ -774,44 +850,102 @@ func (s *registry) activeForHost(r *http.Request, targetHost string) (*lease, st
 }
 
 func workspace(w http.ResponseWriter, r *http.Request) {
-	if handlePreviewHost(w, r) {
-		return
+	serveWorkspace(w, r, false)
+}
+
+func remoteWorkspace(w http.ResponseWriter, r *http.Request) {
+	serveWorkspace(w, r, true)
+}
+
+func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
+	var (
+		inst         instanceRecord
+		externalHost string
+		parentOrigin string
+	)
+	if remoteMode {
+		if !hasTrustedRelayHeaders(r) {
+			w.WriteHeader(421)
+			return
+		}
+		sub, ok := parseRemoteSubHost(r.Host)
+		if !ok {
+			w.WriteHeader(421)
+			return
+		}
+		if sub.Kind == "p" {
+			handleRemotePreviewHost(w, r, sub)
+			return
+		}
+		if store == nil {
+			w.WriteHeader(503)
+			return
+		}
+		rec, known, err := store.getBySubPrefix(sub.SubPrefix)
+		if err != nil || !known {
+			w.WriteHeader(421)
+			return
+		}
+		inst = rec
+		externalHost = sub.ExternalHost
+		parentOrigin = sub.ParentOrigin
+	} else {
+		if handlePreviewHost(w, r) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		// Limit framing even if an instance omits its own CSP. Keep upstream policies intact.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
+		rec, known := resolveInstanceByHost(r.Host)
+		if !known || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, rec.dnsName()) {
+			w.WriteHeader(421)
+			return
+		}
+		inst = rec
+		externalHost = rec.RoamHost
+		parentOrigin = platform
 	}
+
 	w.Header().Set("Cache-Control", "no-store")
-	// Limit framing even if an instance omits its own CSP. Keep upstream policies intact.
-	w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
-	inst, known := resolveInstanceByHost(r.Host)
-	if !known || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, inst.dnsName()) {
-		w.WriteHeader(421)
-		return
-	}
+	w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
 	if r.URL.Path == "/_pilot/certificate" {
 		// Show return instructions without initiating a second login.
 		if r.Method != "GET" || r.Header.Get("Sec-Fetch-Dest") != "document" {
 			w.WriteHeader(403)
 			return
 		}
-		http.Redirect(w, r, platform+base+"certificate-ready", http.StatusSeeOther)
+		http.Redirect(w, r, parentOrigin+base+"certificate-ready", http.StatusSeeOther)
 		return
 	}
 	if r.URL.Path == "/_pilot/reachable" {
-		if r.Method != "GET" || r.Header.Get("Origin") != platform {
+		if r.Method != "GET" || r.Header.Get("Origin") != parentOrigin {
 			w.WriteHeader(403)
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", platform)
+		w.Header().Set("Access-Control-Allow-Origin", parentOrigin)
+		if remoteMode {
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Vary", "Origin")
+		}
 		w.WriteHeader(204)
 		return
 	}
 	if r.URL.Path == "/_pilot/start" {
-		if r.Method != "POST" || r.Header.Get("Origin") != platform {
+		if r.Method != "POST" || r.Header.Get("Origin") != parentOrigin {
 			w.WriteHeader(403)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		id := tickets.get(r.PostFormValue("ticket"), true)
 		l, token, _ := sessions.currentLease(id)
-		if l == nil || !strings.EqualFold(l.instance.RoamHost, inst.RoamHost) || l.instance.ComposeProject != inst.ComposeProject {
+		boundHost := ""
+		if l != nil {
+			boundHost = l.activeHost
+			if boundHost == "" {
+				boundHost = l.instance.RoamHost
+			}
+		}
+		if l == nil || !strings.EqualFold(boundHost, externalHost) || l.instance.ComposeProject != inst.ComposeProject {
 			w.WriteHeader(403)
 			return
 		}
@@ -845,11 +979,11 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: gate + "-" + rand.Text(), Value: id, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode, Partitioned: true})
-		w.Header().Set("Location", "https://"+inst.RoamHost+string(path))
+		w.Header().Set("Location", "https://"+externalHost+string(path))
 		w.WriteHeader(303)
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, "https://"+inst.RoamHost) {
+	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, "https://"+externalHost) {
 		w.WriteHeader(403)
 		return
 	}
@@ -872,10 +1006,10 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 		w.Write(publicWorker)
 		return
 	}
-	l, token, lifetime := sessions.activeForHost(r, inst.RoamHost)
+	l, token, lifetime := sessions.activeForHost(r, externalHost)
 	if token == "" || l == nil || lifetime == nil {
 		if r.Method == "GET" && r.URL.Path == "/" && r.Header.Get("Sec-Fetch-Dest") == "document" {
-			http.Redirect(w, r, platform+base+"standalone", http.StatusSeeOther)
+			http.Redirect(w, r, parentOrigin+base+"standalone", http.StatusSeeOther)
 			return
 		}
 		// A worker-controlled navigation can reach us as a fetch rather than
@@ -885,7 +1019,7 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.WriteHeader(401)
-			fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vi Roam</title><h1>工作台授权已结束</h1><p>可以关闭此窗口，或<a href="%s">使用 VOS 重新登录</a>。</p></html>`, html.EscapeString(platform+base+"standalone"))
+			fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vi Roam</title><h1>工作台授权已结束</h1><p>可以关闭此窗口，或<a href="%s">使用 VOS 重新登录</a>。</p></html>`, html.EscapeString(parentOrigin+base+"standalone"))
 			return
 		}
 		w.WriteHeader(401)
@@ -919,7 +1053,7 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	if r.Header.Get("Upgrade") != "" {
-		if !strings.EqualFold(r.Header.Get("Origin"), "https://"+inst.RoamHost) {
+		if !strings.EqualFold(r.Header.Get("Origin"), "https://"+externalHost) {
 			w.WriteHeader(403)
 			return
 		}
@@ -956,7 +1090,8 @@ func workspace(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	proxyFor(inst).ServeHTTP(w, r)
+	w.Header().Del("Content-Security-Policy")
+	proxyForExternal(inst, externalHost, parentOrigin).ServeHTTP(w, r)
 }
 
 func main() {
@@ -1002,5 +1137,23 @@ func main() {
 		TLSConfig:         &tls.Config{GetCertificate: tlsMgr.getCertificate(allowedWorkspaceDNS), MinVersion: tls.VersionTLS12},
 	}
 	go func() { log.Fatal(srv.ListenAndServeTLS("", "")) }()
+	remoteAddr := envOr("REMOTE_WORKSPACE_ADDR", ":8081")
+	if remoteAddr != "" {
+		remoteSrv := &http.Server{
+			Addr:              remoteAddr,
+			Handler:           http.HandlerFunc(remoteWorkspace),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() { log.Fatal(remoteSrv.ListenAndServe()) }()
+	}
+	remotePortalAddr := envOr("REMOTE_PORTAL_ADDR", ":8082")
+	if remotePortalAddr != "" {
+		remotePortalSrv := &http.Server{
+			Addr:              remotePortalAddr,
+			Handler:           http.HandlerFunc(remotePortal),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() { log.Fatal(remotePortalSrv.ListenAndServe()) }()
+	}
 	log.Fatal((&http.Server{Addr: ":8080", Handler: http.HandlerFunc(portal), ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
 }

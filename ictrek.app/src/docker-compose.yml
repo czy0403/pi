@@ -92,6 +92,10 @@ services:
       VOS_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}/v1000/oauth2
       PLATFORM_HOST: __VOS_HOST__
       ROAM_HOST: __ROAM_HOST__
+      REMOTE_DEVICE_ID: __REMOTE_DEVICE_ID__
+      REMOTE_DOMAINS: __REMOTE_DOMAINS__
+      REMOTE_WORKSPACE_ADDR: ":8081"
+      REMOTE_PORTAL_ADDR: ":8082"
       OWNER_DIGEST: __OWNER__
       GATEWAY_STATE_DIR: /state
       INSTANCES_DIR: /instances
@@ -125,6 +129,16 @@ services:
       - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
       - traefik.tcp.routers.vi-roam-work.service=vi-roam-work
       - traefik.tcp.services.vi-roam-work.loadbalancer.server.port=8443
+      - traefik.http.routers.vi-roam-remote-work.entrypoints=web-internal
+      - 'traefik.http.routers.vi-roam-remote-work.rule=HostRegexp(`^__REMOTE_DEVICE_ID__--(r|p)-[a-f0-9]{8}\.d\..+$$`)'
+      - traefik.http.routers.vi-roam-remote-work.priority=500
+      - traefik.http.routers.vi-roam-remote-work.service=vi-roam-remote-work
+      - traefik.http.services.vi-roam-remote-work.loadbalancer.server.port=8081
+      - traefik.http.routers.vi-roam-remote-portal.entrypoints=web-internal
+      - traefik.http.routers.vi-roam-remote-portal.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
+      - traefik.http.routers.vi-roam-remote-portal.service=vi-roam-remote-portal
+      - traefik.http.services.vi-roam-remote-portal.loadbalancer.server.port=8082
+      - traefik.http.routers.vi-roam.entrypoints=web
       - traefik.http.routers.vi-roam.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
       - traefik.http.routers.vi-roam.service=vi-roam
       - traefik.http.services.vi-roam.loadbalancer.server.port=8080

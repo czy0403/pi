@@ -209,15 +209,22 @@ func TestProvisionerLimitsExtMountsAndExposed(t *testing.T) {
 		}
 	}
 
-	// Valid ensure passes resource limits & ext mounts and creates empty-ext dir.
-	payload := `{"project":"vr-0123456789abcdef01234567","roam_host":"m112-01234567-roam.local:1180","platform_host":"192.168.1.35:1180","cpus":3,"mem_limit_mb":4096,"pids_limit":512,"ext_mounts":[{"slot":"ro1","src":"/share/v/apps/com.ictrek.vi-roam/exposed/v/public/docs","name":"public-docs"}]}`
+	// Valid ensure passes resource limits, platform_origins & ext mounts and creates empty-ext dir.
+	payload := `{"project":"vr-0123456789abcdef01234567","roam_host":"m112-01234567-roam.local:1180","platform_host":"192.168.1.35:1180","platform_origins":"https://192.168.1.35:1180,https://0f44a2.d.ictrek.com","cpus":3,"mem_limit_mb":4096,"pids_limit":512,"ext_mounts":[{"slot":"ro1","src":"/share/v/apps/com.ictrek.vi-roam/exposed/v/public/docs","name":"public-docs"}]}`
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/ensure", bytes.NewBufferString(payload)))
 	if w.Code != 200 {
 		t.Fatalf("ensure with limits/mounts failed: %d", w.Code)
 	}
-	if gotEnv["INSTANCE_CPUS"] != "3" || gotEnv["INSTANCE_MEM_LIMIT"] != "4096m" || gotEnv["INSTANCE_PIDS_LIMIT"] != "512" || gotEnv["EXT_RO_1_NAME"] != "public-docs" {
+	if gotEnv["INSTANCE_CPUS"] != "3" || gotEnv["INSTANCE_MEM_LIMIT"] != "4096m" || gotEnv["INSTANCE_PIDS_LIMIT"] != "512" || gotEnv["EXT_RO_1_NAME"] != "public-docs" || gotEnv["PLATFORM_ORIGINS"] != "https://192.168.1.35:1180,https://0f44a2.d.ictrek.com" {
 		t.Fatalf("unexpected deploy env: %+v", gotEnv)
+	}
+	// Reject invalid platform_origins.
+	badPayload := `{"project":"vr-0123456789abcdef01234567","roam_host":"m112-01234567-roam.local:1180","platform_origins":"http://evil.test"}`
+	wBad := httptest.NewRecorder()
+	h.ServeHTTP(wBad, httptest.NewRequest(http.MethodPost, "/ensure", bytes.NewBufferString(badPayload)))
+	if wBad.Code != 400 {
+		t.Fatalf("expected 400 for non-https platform_origins, got %d", wBad.Code)
 	}
 	if _, err := os.Stat(filepath.Join(p.instancesDir, "vr-0123456789abcdef01234567", "empty-ext")); err != nil {
 		t.Fatalf("empty-ext dir missing: %v", err)

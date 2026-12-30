@@ -130,7 +130,7 @@ func keyAction(token, method, path string, out interface{}) error {
 	return nil
 }
 func schedulerAuthorization(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != platform {
+	if _, ok := resolvePortalOrigin(r); !ok {
 		w.WriteHeader(403)
 		return
 	}

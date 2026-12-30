@@ -88,7 +88,7 @@ func notifyInstanceStopTasks(inst instanceRecord) bool {
 
 // Owner management API for workspace collaborations (POST /app/com.ictrek.vi-roam/collab).
 func handleCollabManage(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != platform {
+	if _, ok := resolvePortalOrigin(r); !ok {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -250,7 +250,8 @@ func handleCollabPortal(w http.ResponseWriter, r *http.Request) bool {
 		return true
 
 	case r.Method == http.MethodPost && path == base+"collab-exchange":
-		if r.Header.Get("Origin") != platform || r.Header.Get("Content-Type") != "application/json" {
+		originCtx, originOK := resolvePortalOrigin(r)
+		if !originOK || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusForbidden)
 			return true
 		}
@@ -293,15 +294,17 @@ func handleCollabPortal(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		reconcileInstanceSSHPolicy(inst)
-		id, handle := sessions.startCollab(authCreds, info.Sub, inst, col.ID, col.Role)
+		externalHost := originCtx.workspaceHostFor(inst)
+		id, handle := sessions.startCollabForHost(authCreds, info.Sub, inst, externalHost, originCtx.Origin, col.ID, col.Role)
 		store.recordAudit(digestSub(info.Sub), info.Username, "guest:"+col.Role, "auth.login", inst.ComposeProject, "ok", map[string]any{
-			"collab_id": col.ID, "role": col.Role,
+			"collab_id": col.ID, "role": col.Role, "remote": originCtx.IsRemote,
 		})
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ticket":    tickets.put(id, 30*time.Second),
 			"handle":    handle,
-			"roam_host": inst.RoamHost,
+			"roam_host": externalHost,
+			"is_remote": originCtx.IsRemote,
 			"role":      col.Role,
 			"owner":     col.OwnerUsername,
 		})
@@ -377,7 +380,14 @@ window.addEventListener("pagehide", stopGrant);
 async function joinCollab(){
   joinBtn.disabled = true; status.textContent = "正在验证 VOS 身份与协作权限…"; status.dataset.tone = "neutral";
   try {
-    const vos = window.vos_platform;
+    const vos = await new Promise((resolve) => {
+      if (window.vos_platform) return resolve(window.vos_platform);
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        if (window.vos_platform) { clearInterval(iv); resolve(window.vos_platform); }
+        else if (Date.now() - t0 >= 3000) { clearInterval(iv); resolve(null); }
+      }, 50);
+    });
     if(!vos) throw Error("请在 VOS 中打开此协作链接。");
     const { user } = await vos.getState();
     if(!user?.sub) throw Error("未登录 VOS。");

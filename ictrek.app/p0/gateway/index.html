@@ -720,22 +720,29 @@
 				if (!res.ok) throw Error();
 				const result = await res.json();
 				const roamHost = result.roam_host || activeRoamHost;
+				const isRemote = Boolean(result.is_remote);
 				activeRoamHost = roamHost;
 				try {
 					setStatus("正在检查工作台连接…");
 					try {
 						const probe = await fetch("https://" + roamHost + "/_pilot/reachable", {
-							credentials: "omit",
+							credentials: isRemote ? "include" : "omit",
 							redirect: "error",
 							signal: AbortSignal.timeout(6000),
 						});
 						if (probe.status !== 204) throw Error();
 					} catch {
 						revoke(result.handle);
-						setStatus("无法连接 " + roamHost + "。请检查局域网连接和设备证书。", "error");
-						retryMode = mode;
-						recovery.hidden = false;
-						button.hidden = true;
+						if (isRemote) {
+							setStatus("远程入口无法连接工作台子源 " + roamHost + "。请确认 VOS 远程网关已启用单标签子源转发，并刷新重试。", "error");
+							recovery.hidden = true;
+							button.hidden = false;
+						} else {
+							setStatus("无法连接 " + roamHost + "。请检查局域网连接和设备证书。", "error");
+							retryMode = mode;
+							recovery.hidden = false;
+							button.hidden = true;
+						}
 						return;
 					}
 					if (!valid((await vos.getState()).user, sub) || attempt !== generation) throw Error();
