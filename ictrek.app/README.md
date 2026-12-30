@@ -2,6 +2,8 @@
 
 [本机 Docker](docs/development.md) · [设计规范](DESIGN.md) · [p0.13 实机结果](docs/p0-13-validation.md) · [预装工具](docs/tools.md) · [阶段目标](docs/delivery.md)
 
+开发调试仍在 `ictrek.app/dev` 执行 `./dev start`，保留源码和完整开发依赖。VOS 个人实例使用[独立的运行镜像](docs/release.md#个人实例镜像)，从 Pi 仓库根目录构建，保留用户终端的预装工具。旧的 `vi-roam-base` 和由开发镜像派生的工具镜像不再适用。
+
 ## 打开 tc35 测试工作台
 
 在 VAI 根目录运行对应命令。需要已有的 tc35 SSH 身份、局域网访问和 Chrome。平台和工作台均通过 HTTPS 1180 访问。

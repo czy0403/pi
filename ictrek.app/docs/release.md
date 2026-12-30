@@ -6,6 +6,29 @@
 
 内部候选包允许使用工作树改动。记录上游与 fork 提交、dirty 状态、包版本、架构、Profile 和完整镜像引用。先用真实 VOS 验证候选版本可顺序升级到正式版，禁止强制降级。候选包只用于内部正常安装或升级，不进入 GitHub Release 或商店。
 
+## 个人实例镜像
+
+在对应架构的 Linux 构建机上，从 Pi 仓库根目录执行。使用本机 Docker 引擎的 BuildKit，确保同一构建器能访问本地工具镜像。将 `IMAGE_VERSION` 设为本次实例版本。工具镜像只含 Node 和用户终端工具，可以按架构复用。更新基础镜像、工具或版本策略时重新构建并核实工具清单。
+
+```sh
+set -eu
+: "${IMAGE_VERSION:?set the instance version}"
+instance=ictrek.app/p0/instance
+tools_image=vi-roam-tools:bookworm-slim
+image=vi-roam:$IMAGE_VERSION
+docker build -t "$tools_image" - < "$instance/Toolchain.Dockerfile"
+docker build -f "$instance/Dockerfile" --build-arg BASE="$tools_image" \
+  --build-arg IMAGE_VERSION="$IMAGE_VERSION" -t "$image" .
+docker image inspect --format '{{.Architecture}} {{.Id}} {{.Size}}' "$image"
+docker run --rm -i --pull=never --init --network none --cap-drop ALL \
+  --security-opt no-new-privileges:true --tmpfs /bridge:uid=1000,gid=1000,mode=700 \
+  --entrypoint sh "$image" -s < "$instance/verify-runtime.sh"
+```
+
+构建阶段使用本仓库的 Roam 发布脚本编译程序，按锁文件安装运行依赖，只带目标架构的 Linux `pi-env`。最终镜像保留插件编译需要的 esbuild、内置插件、文档和用户工具，不含完整仓库、开发依赖、调试映射和构建缓存。服务启动和登录共用打包后的入口。开发镜像仍按源码启动。
+
+验证命令用全新容器检查预装工具、本机守护进程、离线启动、三个托管插件和登录链接生成。不要挂载真实 Home 或业务目录。输出的 `/opt/pi` 字节数只衡量应用目录，整镜像体积以同架构的 `docker image inspect` 为准。继续用 `ictrek.app/scripts/inventory.sh` 核实清单和 SBOM，并按候选流程在 VOS 验证持久化、终端和会话恢复。
+
 ## 正式交付
 
 1. 核对应用 ID、已发布版本和历史标签。版本源为 ictrek.app/VERSION，首发计划 0.1.0，工作流触发标签示例 app-vi-roam-v0.1.0。关于页面及发布说明同时展示产品版本、上游版本和提交标识。

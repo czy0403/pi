@@ -189,7 +189,7 @@ try {
 }
 httpServer((req, res) => settings(req, res, false)).listen(settingsPath);
 
-const args = ["--conditions=source", "--disable-warning=ExperimentalWarning", "/opt/pi/apps/roam/src/bin.ts"];
+const args = ["/opt/pi/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"];
 const plugins = "/home/node/.config/pi/server/default/plugins";
 mkdirSync(plugins, { recursive: true });
 const managedPlugins = ["scheduler", "environment"];
