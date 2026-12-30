@@ -1,6 +1,9 @@
 import { admin, editor, method, obj, Server, str } from "@earendil-works/pi-roam/v1";
 import { app } from "./plugin.ts";
-export const messages = app.messages({ en: { title: "V-Scheduler" } });
+export const messages = app.messages({
+	en: { title: "V-Scheduler" },
+	"zh-Hans": { title: "V-Scheduler" },
+});
 export const Kind = app.thing("settings", {
 	version: 1,
 	placeAtLeast: { people: editor, agents: admin },

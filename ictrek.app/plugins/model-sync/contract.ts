@@ -14,7 +14,10 @@ import {
 
 import { sync } from "./plugin.ts";
 export { sync };
-export const messages = sync.messages({ en: { title: "Model sync" } });
+export const messages = sync.messages({
+	en: { title: "Model sync" },
+	"zh-Hans": { title: "模型同步" },
+});
 export const SettingsKind = sync.thing("settings", {
 	version: 1,
 	placeAtLeast: { people: editor, agents: admin },
