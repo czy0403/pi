@@ -1,8 +1,8 @@
 # Vi Roam P0 开发交接
 
-当前已完成 [p0.15 P3 工作环境扩展、运维管理、独立预览与协作实机验收](p0-15-validation.md)（tc35 `0.1.0-p0.15.2`，本地改动未提交、未发布）。下一阶段进入 `p0.16`（默认远程入口与跨设备恢复），随后推进 P4（多架构构建与正式发布流水线）。先读最新记录，保留现有实例和本地未提交改动。
+当前已完成 [p0.16 默认远程入口、单标签同站分源与跨设备恢复实机验收](p0-16-validation.md)（tc35 `0.1.0-p0.16.5`，Vi Roam 侧双入口物理信任边界隔离、远程子源 CSP 改写与真实 Chrome 159 双浏览器 + V-Scheduler 本地模型跨设备恢复续聊已全部验证通过；待 `vos-console` 放开 `<device-id>--<slot>.d.<domain>` 单标签子源解析后做公网冒烟复验；本地改动未提交、未发布）。下一阶段推进 P4（多架构构建与正式发布流水线），并在 `vos-console` 上线子源解析后补跑公网冒烟复验。先读最新记录，保留现有实例和本地未提交改动。
 
-P0-A 已完成。P0-B、P0-C、P0-D、p0.13、p0.14 与 p0.15 均已在 tc35 留下实机记录，详见 [p0.13](p0-13-validation.md)、[p0.14](p0-14-validation.md) 与 [p0.15](p0-15-validation.md)。继续验收前先核对现有实例和授权范围。下列 P0-A 范围限制保留为首次交付记录。
+P0-A 已完成。P0-B、P0-C、P0-D、p0.13、p0.14、p0.15 与 p0.16 均已在 tc35 留下实机记录，详见 [p0.13](p0-13-validation.md)、[p0.14](p0-14-validation.md)、[p0.15](p0-15-validation.md) 与 [p0.16](p0-16-validation.md)。继续验收前先核对现有实例和授权范围。下列 P0-A 范围限制保留为首次交付记录。
 
 ## 换机续接
 
@@ -11,7 +11,7 @@ P0-A 已完成。P0-B、P0-C、P0-D、p0.13、p0.14 与 p0.15 均已在 tc35 留
 [P0-D 单端口候选](p0-d-validation.md)已升级到 tc35。实机验证需能访问 tc35 的 SSH 和 HTTPS 1180。使用本机配置的 SSH 身份，先核对 `ssh -G tc35` 的主机、用户及可信主机密钥。Windows 或 Mac 按[启动说明](../README.md)进入工作台。若仅能访问默认远程入口，保留现有实例并先做代码工作。
 
 1. **普通浏览器证书信任（低优先级，暂缓实施）**：当前局域网自签证书在未配置指纹的普通浏览器中会触发证书告警，跨站 iframe 仍受证书与分区限制（见 [401 与 1180 补查](p0-b-validation.md#401-与-1180-补查)）。**明确不采用**“每台设备生成单机根 CA 供用户下载后手工导入系统/浏览器信任库”的做法（下载本身不自动信任、各端操作割裂且有安全卫生风险）。建议正式方案：① 主方案采用**受控公共域名 + ACME DNS-01 自动签发公信通配叶证书**（平台分配设备子域并代理受限 DNS-01 验证，设备本地生私钥，经 `ROAM_TLS_DIR` 或平台证书通道自动轮换，局域网配合本地解析指向内网 IP，外网与 `p0.16` 远程入口统一域名体系）；② 封闭受管内网可由企业 IT 通过 MDM/域控统一预置内网 CA。现阶段保留 `ROAM_TLS_DIR` 接入点，内部自签证书仅作开发/内测回退，配合 `open-pilot` 使用。
-2. tc35 当前隧道限定路径前缀。先核实平台能否提供独立实例域名及根路径转发，再由真实远程入口验证授权、页面、WebSocket 重连与隔离（计划在 `p0.16` 验收）。
+2. VOS 新默认远程入口（`vos-console` relay + `com.ictrek.vos-http`，`https://<device-id>.d.ictrek.com`）已支持根路径、WebSocket 转发及 `*.d.ictrek.com` 单层通配 DNS/证书/Traefik/Cookie；Vi Roam 侧已在 `p0.16` 落地双入口物理隔离（`:8080` 仅 `web` 局域网 / `:8082`+`:8081` 仅 `web-internal`）、`<device-id>--r/p-<sub8>.d.<domain>` 单标签同站分源与远程 CSP 源改写，并在 tc35 通过真实 Chrome 159 双浏览器 + V-Scheduler 本地模型跨设备恢复续聊实测（见 [p0-16-validation.md](p0-16-validation.md)）。待 `vos-console` `DeviceGateway::parse_host_value` 放开 `--<slot>` 子源解析（见 [ictrektech/ictrek-monorepo#12](https://github.com/ictrektech/ictrek-monorepo/issues/12)）后，即可免改 Vi Roam 完成公网冒烟复验。
 3. 多用户按需部署、并发去重、跨用户隔离、禁用停机恢复与同名重建隔离已在 `p0.14` 实机通过；Gateway 管理页与 RBAC、外部 VOS 目录授权与撤权收敛、独立预览与实时断连、工作区协作与 SSH 限制已在 `p0.15` 实机通过（同时记录了 VOS 平台侧 `exposed_path` 周期收敛覆盖 `2770→0755` 的待修缺陷，见 [p0-15-validation.md](p0-15-validation.md)）。
 
 ## 先读
