@@ -1,6 +1,6 @@
 # Vi Roam P0 开发交接
 
-当前已完成 [p0.16 默认远程入口验收](p0-16-validation.md)、[p0.17 tc207 精简镜像与静态 Gateway 验收](p0-17-validation.md) 以及 [P4.1/P4.2 通用多架构包与 tc201（AMD64）实机验收](p4-2-validation.md)（零设备绑定占位符、`amd-cpu`/`arm-cpu` 双 Profile、`tc201` `0.1.0-p4.2`→`0.1.0-p4.3` 实机安装/升级、动态源校验、LAN/远程 `:1182` `/chord` WebSocket `101`、Gateway `409` 忙碌升级保护与重启恢复均已通过；同时记录了 `vos-platform-backend:1.1.0-20261224.3` 主应用 `compose_down` 残留清理误删 `app-project` 子实例的平台侧待修缺陷；本地 P4.1/P4.2 改动未提交、未发布）。下一阶段推进 **P4.3（正式发布流水线：镜像构建/飞书登记脚本、`update_version.sh`、GitHub Actions 工作流与中英文用户文档）**，并在 `vos-console` 上线子源解析后补跑公网冒烟复验。先读最新记录，保留现有实例和本地未提交改动。
+当前已完成 [p0.16 默认远程入口验收](p0-16-validation.md)、[p0.17 tc207 精简镜像与静态 Gateway 验收](p0-17-validation.md)、[P4.1/P4.2 通用多架构包与 tc201（AMD64）实机验收](p4-2-validation.md) 以及 [P4.1/P4.2 tc207（ARM64）实机升级验收](p4-2-arm-validation.md)（零设备绑定、`amd-cpu`/`arm-cpu` 双架构通用包均完成实机安装/升级、跨模板自愈、V-Scheduler 发现与 Key 保留、忙碌 `409` 升级保护、LAN/远程 `:1182` `/chord` WebSocket `101` 及重启恢复；同时在 `tc201` `20261224.3` 与 `tc207` `20261226.2` 均复现了 `vos-platform-backend` 主应用 `compose_down` 残留清理误删 `app-project` 子实例的平台侧待修缺陷；尚未正式发布）。下一阶段推进 **P4.3（正式发布流水线：镜像构建/飞书登记脚本、`update_version.sh`、GitHub Actions 工作流与中英文用户文档）**，并在 `vos-console` 上线子源解析后补跑公网冒烟复验。先读最新记录，保留现有实例和本地未提交改动。
 
 P0-A 已完成。P0-B、P0-C、P0-D、p0.13、p0.14、p0.15 与 p0.16 均已在 tc35 留下实机记录，详见 [p0.13](p0-13-validation.md)、[p0.14](p0-14-validation.md)、[p0.15](p0-15-validation.md) 与 [p0.16](p0-16-validation.md)。继续验收前先核对现有实例和授权范围。下列 P0-A 范围限制保留为首次交付记录。
 
