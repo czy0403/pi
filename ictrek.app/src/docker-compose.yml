@@ -1,155 +1,211 @@
+x-vi-roam-provisioner-env: &provisioner-env
+  VOS_PLATFORM_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}
+  VOS_CONTEXT_TOKEN_FILE: /var/lib/vos-context/access-token
+  PROVISIONER_SOCK: /prov/provisioner.sock
+  INSTANCES_DIR: /instances
+
+x-vi-roam-provisioner-base: &provisioner-base
+  pull_policy: missing
+  entrypoint: ["/provisioner"]
+  user: "0:0"
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  cap_add: [CHOWN]
+  volumes:
+    - type: bind
+      source: /var/run/vos/apps/com.ictrek.vi-roam
+      target: /var/run/vos/apps/com.ictrek.vi-roam
+      bind:
+        create_host_path: true
+    - ${VOS_APP_CONTEXT_PATH:-/nonexistent}:/var/lib/vos-context:ro
+    - provisioner:/prov
+    - type: bind
+      source: ${VOS_APP_STORAGE_PATH}/projects
+      target: /instances
+      bind:
+        create_host_path: false
+  networks: [vos_default]
+  labels:
+    - traefik.enable=false
+
+x-vi-roam-egress-base: &egress-base
+  pull_policy: missing
+  entrypoint: ["/egress"]
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  environment:
+    VOS_HOST_GW_IP: ${VOS_HOST_GW_IP:-}
+    NETWORK_LIMIT: ${VI_ROAM_NETWORK_LIMIT:-internet}
+    INTERNAL_TARGETS: ${VI_ROAM_INTERNAL_TARGETS:-}
+    RUNTIME_META_DIR: /meta
+    INSTANCES_DIR: /instances
+  volumes:
+    - type: bind
+      source: /var/run/vos/apps/com.ictrek.vi-roam
+      target: /var/run/vos/apps/com.ictrek.vi-roam
+      bind:
+        create_host_path: true
+    - runtime-meta:/meta:ro
+    - type: bind
+      source: ${VOS_APP_STORAGE_PATH}/projects
+      target: /instances
+      bind:
+        create_host_path: false
+  networks: [vos_default]
+  labels:
+    - traefik.enable=false
+
+x-vi-roam-discovery-base: &discovery-base
+  pull_policy: missing
+  entrypoint: ["/mdns"]
+  network_mode: host
+  read_only: true
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  environment:
+    ROAM_DNS_PREFIX: ${VI_ROAM_LAN_HOST_PREFIX:-}
+    DEVICE_ID_FILE: /etc/vos/device-id
+    RUNTIME_META_DIR: /meta
+  volumes:
+    - type: bind
+      source: /var/run/vos/apps/com.ictrek.vi-roam
+      target: /var/run/vos/apps/com.ictrek.vi-roam
+      bind:
+        create_host_path: true
+    - type: bind
+      source: /etc/vos
+      target: /etc/vos
+      read_only: true
+      bind:
+        create_host_path: false
+    - runtime-meta:/meta
+  labels:
+    - traefik.enable=false
+
+x-vi-roam-gateway-base: &gateway-base
+  pull_policy: missing
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    VOS_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}/v1000/oauth2
+    VOS_EXTERNAL_PORT: ${VOS_API_GW_PORT_EXTERNAL:-1180}
+    ROAM_DNS_PREFIX: ${VI_ROAM_LAN_HOST_PREFIX:-}
+    DEVICE_ID_FILE: /etc/vos/device-id
+    RUNTIME_META_DIR: /meta
+    REMOTE_DOMAINS: d.ictrek.com,d.vivibit.com,d.cd220.ictrek.internal
+    REMOTE_WORKSPACE_ADDR: ":8081"
+    REMOTE_PORTAL_ADDR: ":8082"
+    GATEWAY_STATE_DIR: /state
+    INSTANCES_DIR: /instances
+    PROVISIONER_SOCK: /prov/provisioner.sock
+  volumes:
+    - type: bind
+      source: /var/run/vos/apps/com.ictrek.vi-roam
+      target: /var/run/vos/apps/com.ictrek.vi-roam
+      bind:
+        create_host_path: true
+    - type: bind
+      source: /etc/vos
+      target: /etc/vos
+      read_only: true
+      bind:
+        create_host_path: false
+    - runtime-meta:/meta:ro
+    - provisioner:/prov
+    - type: bind
+      source: ${VOS_APP_STORAGE_PATH}/gateway
+      target: /state
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${VOS_APP_STORAGE_PATH}/projects
+      target: /instances
+      bind:
+        create_host_path: false
+  networks:
+    vos_default:
+      aliases: [vi-roam-gateway]
+  labels:
+    - traefik.enable=true
+    - traefik.docker.network=vos_default
+    # Host-network Traefik obtains the current container IP from Docker.
+    # Exact per-device and per-user SNI/Host allowlisting is enforced inside Gateway.
+    - 'traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^[a-z0-9][a-z0-9-]{0,62}-(roam|preview)\.local$$`)'
+    - traefik.tcp.routers.vi-roam-work.entrypoints=web
+    - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
+    - traefik.tcp.routers.vi-roam-work.service=vi-roam-work
+    - traefik.tcp.services.vi-roam-work.loadbalancer.server.port=8443
+    - traefik.http.routers.vi-roam-remote-work.entrypoints=web-internal
+    - 'traefik.http.routers.vi-roam-remote-work.rule=HostRegexp(`^[a-z0-9][a-z0-9-]{0,63}--(r|p)-[a-f0-9]{8}\.d\..+$$`)'
+    - traefik.http.routers.vi-roam-remote-work.priority=500
+    - traefik.http.routers.vi-roam-remote-work.service=vi-roam-remote-work
+    - traefik.http.services.vi-roam-remote-work.loadbalancer.server.port=8081
+    - traefik.http.routers.vi-roam-remote-portal.entrypoints=web-internal
+    - traefik.http.routers.vi-roam-remote-portal.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
+    - traefik.http.routers.vi-roam-remote-portal.service=vi-roam-remote-portal
+    - traefik.http.services.vi-roam-remote-portal.loadbalancer.server.port=8082
+    - traefik.http.routers.vi-roam.entrypoints=web
+    - traefik.http.routers.vi-roam.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
+    - traefik.http.routers.vi-roam.service=vi-roam
+    - traefik.http.services.vi-roam.loadbalancer.server.port=8080
+    - traefik.http.routers.vi-roam-top.rule=(Path(`/app/com.ictrek.vi-roam`) || Path(`/app/com.ictrek.vi-roam/`)) && HeaderRegexp(`Sec-Fetch-Dest`, `document`)
+    - traefik.http.routers.vi-roam-top.priority=1000
+    - traefik.http.routers.vi-roam-top.service=vi-roam
+    - traefik.http.routers.vi-roam-top.middlewares=vi-roam-redirect
+    - traefik.http.middlewares.vi-roam-redirect.redirectregex.regex=^https?://([^/]+)/.*$$
+    - traefik.http.middlewares.vi-roam-redirect.redirectregex.replacement=https://$${1}/#/app/app-drawer/com.ictrek.vi-roam/workspace
+
 services:
-  provisioner:
-    image: ${GATEWAY_ARM_CPU_IMAGE}
-    pull_policy: missing
-    profiles: [arm-cpu]
-    entrypoint: ["/provisioner"]
-    user: "0:0"
-    restart: unless-stopped
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    cap_add: [CHOWN]
+  provisioner-amd:
+    <<: *provisioner-base
+    image: ${GATEWAY_AMD_CPU_IMAGE}
+    profiles: [amd-cpu]
     environment:
-      VOS_PLATFORM_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}
-      VOS_CONTEXT_TOKEN_FILE: /var/lib/vos-context/access-token
-      PROVISIONER_SOCK: /prov/provisioner.sock
-      INSTANCES_DIR: /instances
-    volumes:
-      - type: bind
-        source: /var/run/vos/apps/com.ictrek.vi-roam
-        target: /var/run/vos/apps/com.ictrek.vi-roam
-        bind:
-          create_host_path: true
-      - ${VOS_APP_CONTEXT_PATH:-/nonexistent}:/var/lib/vos-context:ro
-      - provisioner:/prov
-      - type: bind
-        source: ${VOS_APP_STORAGE_PATH}/projects
-        target: /instances
-        bind:
-          create_host_path: false
-    networks: [vos_default]
-    labels:
-      - traefik.enable=false
-  egress:
+      <<: *provisioner-env
+      PROJECT_TEMPLATE: vi-roam-instance-amd
+  egress-amd:
+    <<: *egress-base
+    image: ${GATEWAY_AMD_CPU_IMAGE}
+    profiles: [amd-cpu]
+  discovery-amd:
+    <<: *discovery-base
+    image: ${GATEWAY_AMD_CPU_IMAGE}
+    profiles: [amd-cpu]
+  gateway-amd:
+    <<: *gateway-base
+    image: ${GATEWAY_AMD_CPU_IMAGE}
+    profiles: [amd-cpu]
+
+  provisioner-arm:
+    <<: *provisioner-base
     image: ${GATEWAY_ARM_CPU_IMAGE}
-    pull_policy: missing
     profiles: [arm-cpu]
-    entrypoint: ["/egress"]
-    restart: unless-stopped
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
     environment:
-      LAN_IP: __LAN_IP__
-      NETWORK_LIMIT: ${VI_ROAM_NETWORK_LIMIT:-internet}
-      INTERNAL_TARGETS: ${VI_ROAM_INTERNAL_TARGETS:-}
-      INSTANCES_DIR: /instances
-    volumes:
-      - type: bind
-        source: /var/run/vos/apps/com.ictrek.vi-roam
-        target: /var/run/vos/apps/com.ictrek.vi-roam
-        bind:
-          create_host_path: true
-      - type: bind
-        source: ${VOS_APP_STORAGE_PATH}/projects
-        target: /instances
-        bind:
-          create_host_path: false
-    networks: [vos_default]
-    labels:
-      - traefik.enable=false
-  discovery:
+      <<: *provisioner-env
+      PROJECT_TEMPLATE: vi-roam-instance-arm
+  egress-arm:
+    <<: *egress-base
     image: ${GATEWAY_ARM_CPU_IMAGE}
-    pull_policy: missing
     profiles: [arm-cpu]
-    entrypoint: ["/mdns"]
-    network_mode: host
-    read_only: true
-    restart: unless-stopped
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    environment:
-      LAN_IP: __LAN_IP__
-      ROAM_DNS: __ROAM_DNS__
-    volumes:
-      - type: bind
-        source: /var/run/vos/apps/com.ictrek.vi-roam
-        target: /var/run/vos/apps/com.ictrek.vi-roam
-        bind:
-          create_host_path: true
-    labels:
-      - traefik.enable=false
-  gateway:
+  discovery-arm:
+    <<: *discovery-base
     image: ${GATEWAY_ARM_CPU_IMAGE}
-    pull_policy: missing
     profiles: [arm-cpu]
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      VOS_API: http://${VOS_HOST_GW_IP}:${VOS_API_GW_PORT_INTERNAL:-1182}/v1000/oauth2
-      PLATFORM_HOST: __VOS_HOST__
-      ROAM_HOST: __ROAM_HOST__
-      REMOTE_DEVICE_ID: __REMOTE_DEVICE_ID__
-      REMOTE_DOMAINS: __REMOTE_DOMAINS__
-      REMOTE_WORKSPACE_ADDR: ":8081"
-      REMOTE_PORTAL_ADDR: ":8082"
-      OWNER_DIGEST: __OWNER__
-      GATEWAY_STATE_DIR: /state
-      INSTANCES_DIR: /instances
-      PROVISIONER_SOCK: /prov/provisioner.sock
-    volumes:
-      - type: bind
-        source: /var/run/vos/apps/com.ictrek.vi-roam
-        target: /var/run/vos/apps/com.ictrek.vi-roam
-        bind:
-          create_host_path: true
-      - provisioner:/prov
-      - type: bind
-        source: ${VOS_APP_STORAGE_PATH}/gateway
-        target: /state
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${VOS_APP_STORAGE_PATH}/projects
-        target: /instances
-        bind:
-          create_host_path: false
-    networks:
-      vos_default:
-        aliases: [vi-roam-gateway]
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=vos_default
-      # Host-network Traefik obtains the current container IP from Docker.
-      - 'traefik.tcp.routers.vi-roam-work.rule=HostSNIRegexp(`^__ROAM_PREFIX__(-[a-f0-9]{8})?-(roam|preview)\.local$$`)'
-      - traefik.tcp.routers.vi-roam-work.entrypoints=web
-      - traefik.tcp.routers.vi-roam-work.tls.passthrough=true
-      - traefik.tcp.routers.vi-roam-work.service=vi-roam-work
-      - traefik.tcp.services.vi-roam-work.loadbalancer.server.port=8443
-      - traefik.http.routers.vi-roam-remote-work.entrypoints=web-internal
-      - 'traefik.http.routers.vi-roam-remote-work.rule=HostRegexp(`^__REMOTE_DEVICE_ID__--(r|p)-[a-f0-9]{8}\.d\..+$$`)'
-      - traefik.http.routers.vi-roam-remote-work.priority=500
-      - traefik.http.routers.vi-roam-remote-work.service=vi-roam-remote-work
-      - traefik.http.services.vi-roam-remote-work.loadbalancer.server.port=8081
-      - traefik.http.routers.vi-roam-remote-portal.entrypoints=web-internal
-      - traefik.http.routers.vi-roam-remote-portal.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
-      - traefik.http.routers.vi-roam-remote-portal.service=vi-roam-remote-portal
-      - traefik.http.services.vi-roam-remote-portal.loadbalancer.server.port=8082
-      - traefik.http.routers.vi-roam.entrypoints=web
-      - traefik.http.routers.vi-roam.rule=PathPrefix(`/app/com.ictrek.vi-roam/`)
-      - traefik.http.routers.vi-roam.service=vi-roam
-      - traefik.http.services.vi-roam.loadbalancer.server.port=8080
-      - traefik.http.routers.vi-roam-top.rule=(Path(`/app/com.ictrek.vi-roam`) || Path(`/app/com.ictrek.vi-roam/`)) && HeaderRegexp(`Sec-Fetch-Dest`, `document`)
-      - traefik.http.routers.vi-roam-top.priority=1000
-      - traefik.http.routers.vi-roam-top.service=vi-roam
-      - traefik.http.routers.vi-roam-top.middlewares=vi-roam-redirect
-      - traefik.http.middlewares.vi-roam-redirect.redirectregex.regex=^https?://([^/]+)/.*$$
-      - traefik.http.middlewares.vi-roam-redirect.redirectregex.replacement=https://$${1}/#/app/app-drawer/com.ictrek.vi-roam/workspace
+  gateway-arm:
+    <<: *gateway-base
+    image: ${GATEWAY_ARM_CPU_IMAGE}
+    profiles: [arm-cpu]
+
 networks:
   vos_default:
     external: true
 volumes:
   provisioner: {}
+  runtime-meta: {}

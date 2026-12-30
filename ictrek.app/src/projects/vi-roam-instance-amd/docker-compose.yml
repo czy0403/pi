@@ -1,6 +1,6 @@
 services:
   roam:
-    image: ${INSTANCE_ARM_CPU_IMAGE}
+    image: ${INSTANCE_AMD_CPU_IMAGE}
     pull_policy: missing
     init: true
     restart: unless-stopped
@@ -13,8 +13,8 @@ services:
     mem_limit: ${INSTANCE_MEM_LIMIT:-3072m}
     cpus: ${INSTANCE_CPUS:-2}
     environment:
-      ROAM_HOST: ${ROAM_HOST:-__ROAM_HOST__}
-      PLATFORM_HOST: ${PLATFORM_HOST:-__VOS_HOST__}
+      ROAM_HOST: ${ROAM_HOST}
+      PLATFORM_HOST: ${PLATFORM_HOST:-}
       PLATFORM_ORIGINS: ${PLATFORM_ORIGINS:-}
       VI_ROAM_VERSION: __APP_VERSION__
       EXT_RO_1_NAME: ${EXT_RO_1_NAME:-}

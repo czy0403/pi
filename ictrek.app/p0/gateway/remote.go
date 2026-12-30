@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 type portalRemoteCtxKey struct{}
@@ -32,17 +36,44 @@ func portalAllowsRemote(r *http.Request) bool {
 }
 
 var (
-	remoteDeviceIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-	remoteHex8Re     = regexp.MustCompile(`^[a-f0-9]{8}$`)
-	remoteDomainRe   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	remoteDeviceIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	remoteHex8Re       = regexp.MustCompile(`^[a-f0-9]{8}$`)
+	remoteDomainRe     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	roamDNSPrefixClean = regexp.MustCompile(`[^a-z0-9-]+`)
+	roamHostPortRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
 )
 
-// Configured VOS remote relay parameters (vos-console <device-id>.d.<domain>).
+const defaultRemoteDomainsCSV = "d.ictrek.com,d.vivibit.com,d.cd220.ictrek.internal"
+
+// Configured VOS remote relay and dynamic LAN discovery parameters.
 // When remoteDeviceID is empty, remote entry is disabled and only LAN platform is accepted.
 var (
-	remoteDeviceID = normalizeRemoteDeviceID(os.Getenv("REMOTE_DEVICE_ID"))
-	remoteDomains  = parseRemoteDomains(os.Getenv("REMOTE_DOMAINS"))
+	remoteDeviceID  = normalizeRemoteDeviceID(os.Getenv("REMOTE_DEVICE_ID"))
+	remoteDomains   = parseRemoteDomains(os.Getenv("REMOTE_DOMAINS"))
+	vosExternalPort = envOr("VOS_EXTERNAL_PORT", "1180")
+	runtimeMetaDir  = envOr("RUNTIME_META_DIR", "/meta")
+
+	lanOriginMu         sync.RWMutex
+	lastLANPlatformOrig string
+
+	lanIPsCacheMu      sync.Mutex
+	lanIPsCache        []string
+	lanIPsCacheSet     map[string]bool
+	lanIPsCacheChecked time.Time
 )
+
+func initPlatformFromEnv(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	v = strings.TrimSuffix(v, "/")
+	if strings.HasPrefix(strings.ToLower(v), "https://") {
+		return v
+	}
+	v = strings.TrimPrefix(v, "http://")
+	return "https://" + v
+}
 
 func normalizeRemoteDeviceID(raw string) string {
 	v := strings.ToLower(strings.TrimSpace(raw))
@@ -50,6 +81,217 @@ func normalizeRemoteDeviceID(raw string) string {
 		return ""
 	}
 	return v
+}
+
+func readDeviceIDFile(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return normalizeRemoteDeviceID(string(raw))
+}
+
+func sanitizeRoamPrefix(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.IndexByte(s, '.'); idx > 0 {
+		s = s[:idx]
+	}
+	s = roamDNSPrefixClean.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	if len(s) > 40 {
+		s = strings.TrimRight(s[:40], "-")
+	}
+	return s
+}
+
+func deriveDefaultRoamHost(explicitHost, prefix, devID, hostname, extPort string) string {
+	if h := strings.ToLower(strings.TrimSpace(explicitHost)); roamHostPortRe.MatchString(h) {
+		return h
+	}
+	if strings.TrimSpace(extPort) == "" {
+		extPort = "1180"
+	}
+	if p := sanitizeRoamPrefix(prefix); p != "" {
+		return net.JoinHostPort(p+"-roam.local", extPort)
+	}
+	if devID != "" {
+		if p := sanitizeRoamPrefix("vr-" + devID); p != "" {
+			return net.JoinHostPort(p+"-roam.local", extPort)
+		}
+	}
+	if p := sanitizeRoamPrefix(hostname); p != "" {
+		return net.JoinHostPort(p+"-roam.local", extPort)
+	}
+	return net.JoinHostPort("vi-roam.local", extPort)
+}
+
+// initRuntimeConfig resolves device-specific identity at container startup so the
+// application package itself never embeds a single host's IP, hostname, or device ID.
+func initRuntimeConfig() {
+	vosExternalPort = envOr("VOS_EXTERNAL_PORT", "1180")
+	runtimeMetaDir = envOr("RUNTIME_META_DIR", "/meta")
+	platform = initPlatformFromEnv(os.Getenv("PLATFORM_HOST"))
+
+	if devID := normalizeRemoteDeviceID(os.Getenv("REMOTE_DEVICE_ID")); devID != "" {
+		remoteDeviceID = devID
+	} else {
+		remoteDeviceID = readDeviceIDFile(envOr("DEVICE_ID_FILE", "/etc/vos/device-id"))
+	}
+	if rawDomains, ok := os.LookupEnv("REMOTE_DOMAINS"); ok {
+		remoteDomains = parseRemoteDomains(rawDomains)
+	} else {
+		remoteDomains = parseRemoteDomains(defaultRemoteDomainsCSV)
+	}
+	hostname, _ := os.Hostname()
+	host = deriveDefaultRoamHost(
+		os.Getenv("ROAM_HOST"),
+		os.Getenv("ROAM_DNS_PREFIX"),
+		remoteDeviceID,
+		hostname,
+		vosExternalPort,
+	)
+}
+
+func readHostLANIPs() ([]string, map[string]bool) {
+	lanIPsCacheMu.Lock()
+	defer lanIPsCacheMu.Unlock()
+	if time.Since(lanIPsCacheChecked) < 5*time.Second && lanIPsCacheSet != nil {
+		return lanIPsCache, lanIPsCacheSet
+	}
+	var list []string
+	set := make(map[string]bool)
+	if strings.TrimSpace(runtimeMetaDir) != "" {
+		if raw, err := os.ReadFile(filepath.Join(runtimeMetaDir, "host-lan-ips")); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				s := strings.TrimSpace(line)
+				if addr, err := netip.ParseAddr(s); err == nil && addr.Is4() && addr.IsPrivate() {
+					ipStr := addr.String()
+					if !set[ipStr] {
+						set[ipStr] = true
+						list = append(list, ipStr)
+					}
+				}
+			}
+		}
+	}
+	lanIPsCache = list
+	lanIPsCacheSet = set
+	lanIPsCacheChecked = time.Now()
+	return list, set
+}
+
+func resetHostLANIPsCache() {
+	lanIPsCacheMu.Lock()
+	lanIPsCache = nil
+	lanIPsCacheSet = nil
+	lanIPsCacheChecked = time.Time{}
+	lanIPsCacheMu.Unlock()
+}
+
+func rememberLANPlatformOrigin(origin string) {
+	if origin == "" {
+		return
+	}
+	lanOriginMu.Lock()
+	lastLANPlatformOrig = origin
+	lanOriginMu.Unlock()
+}
+
+func rememberedLANPlatformOrigin() string {
+	lanOriginMu.RLock()
+	defer lanOriginMu.RUnlock()
+	return lastLANPlatformOrig
+}
+
+func defaultLANPlatformOrigin() string {
+	if platform != "" {
+		return platform
+	}
+	if last := rememberedLANPlatformOrigin(); last != "" {
+		return last
+	}
+	if ips, _ := readHostLANIPs(); len(ips) > 0 {
+		return "https://" + net.JoinHostPort(ips[0], vosExternalPort)
+	}
+	return ""
+}
+
+func isWorkspaceOrPreviewLocalHost(hostname string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	return strings.HasSuffix(lower, "-roam.local") || strings.HasSuffix(lower, "-preview.local")
+}
+
+// isAllowedLANPlatformOrigin validates an https:// LAN VOS platform Origin.
+// When explicit PLATFORM_HOST is configured, only that exact origin is allowed.
+// In universal auto mode (PLATFORM_HOST empty), accepts only this device's verified
+// LAN IPv4 addresses (from discovery's private runtime-meta volume), loopback, or
+// non-workspace .local hostnames on the VOS HTTPS gateway port.
+func isAllowedLANPlatformOrigin(origin, reqHost string) (string, bool) {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return "", false
+	}
+	if platform != "" {
+		if origin == platform {
+			return platform, true
+		}
+		return "", false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	if reqHost != "" && !strings.EqualFold(u.Host, strings.TrimSpace(reqHost)) {
+		return "", false
+	}
+	port := u.Port()
+	if port != "" && port != "443" && port != vosExternalPort {
+		return "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if hostname == "" || isWorkspaceOrPreviewLocalHost(hostname) {
+		return "", false
+	}
+	if hostname == "localhost" || hostname == "127.0.0.1" {
+		return "https://" + strings.ToLower(u.Host), true
+	}
+	if addr, err := netip.ParseAddr(hostname); err == nil {
+		if !addr.Is4() || !addr.IsPrivate() {
+			return "", false
+		}
+		ips, ipSet := readHostLANIPs()
+		if len(ips) > 0 {
+			if !ipSet[addr.String()] {
+				return "", false
+			}
+		}
+		return "https://" + strings.ToLower(u.Host), true
+	}
+	if strings.HasSuffix(hostname, ".local") && !strings.Contains(hostname, "..") {
+		return "https://" + strings.ToLower(u.Host), true
+	}
+	return "", false
+}
+
+func resolveLANOriginFromReferer(r *http.Request) string {
+	ref := strings.TrimSpace(r.Header.Get("Referer"))
+	if ref == "" {
+		return ""
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return ""
+	}
+	if orig, ok := isAllowedLANPlatformOrigin("https://"+u.Host, ""); ok {
+		return orig
+	}
+	return ""
 }
 
 func parseRemoteDomains(raw string) []string {
@@ -147,18 +389,22 @@ func hasTrustedRelayHeaders(r *http.Request) bool {
 	return false
 }
 
-// resolvePortalOrigin validates the request's Origin header against either the configured
+// resolvePortalOrigin validates the request's Origin header against either the configured/discovered
 // LAN platform origin or a verified VOS remote relay platform origin (<device-id>.d.<domain>).
 func resolvePortalOrigin(r *http.Request) (platformContext, bool) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return platformContext{}, false
 	}
-	if origin == platform {
-		return platformContext{Origin: platform, IsRemote: false}, true
-	}
 	if !portalAllowsRemote(r) {
+		if lanOrig, ok := isAllowedLANPlatformOrigin(origin, r.Host); ok {
+			rememberLANPlatformOrigin(lanOrig)
+			return platformContext{Origin: lanOrig, IsRemote: false}, true
+		}
 		return platformContext{}, false
+	}
+	if platform != "" && origin == platform {
+		return platformContext{Origin: platform, IsRemote: false}, true
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -184,7 +430,7 @@ func resolvePortalOrigin(r *http.Request) (platformContext, bool) {
 }
 
 // resolvePortalContext resolves platformContext for GET/document portal requests that may
-// not carry an Origin header. Never widens trust beyond configured LAN or verified relay host.
+// not carry an Origin header. Never widens trust beyond configured/discovered LAN or verified relay host.
 func resolvePortalContext(r *http.Request) platformContext {
 	if ctx, ok := resolvePortalOrigin(r); ok {
 		return ctx
@@ -199,7 +445,13 @@ func resolvePortalContext(r *http.Request) platformContext {
 			}
 		}
 	}
-	return platformContext{Origin: platform, IsRemote: false}
+	if !portalAllowsRemote(r) && strings.TrimSpace(r.Host) != "" {
+		if lanOrig, ok := isAllowedLANPlatformOrigin("https://"+strings.TrimSpace(r.Host), r.Host); ok {
+			rememberLANPlatformOrigin(lanOrig)
+			return platformContext{Origin: lanOrig, IsRemote: false}
+		}
+	}
+	return platformContext{Origin: defaultLANPlatformOrigin(), IsRemote: false}
 }
 
 type remoteSubHost struct {
@@ -259,10 +511,26 @@ func parseRemoteSubHost(rawHost string) (remoteSubHost, bool) {
 // trustedPlatformOriginsCSV builds the comma-separated list of trusted VOS origins
 // passed to instances' vos-frame plugin (PLATFORM_ORIGINS).
 func trustedPlatformOriginsCSV() string {
-	origins := []string{platform}
+	seen := make(map[string]bool)
+	var origins []string
+	add := func(o string) {
+		o = strings.TrimSpace(o)
+		if o == "" || seen[o] || len(origins) >= 8 {
+			return
+		}
+		seen[o] = true
+		origins = append(origins, o)
+	}
+	add(platform)
+	add(rememberedLANPlatformOrigin())
+	if ips, _ := readHostLANIPs(); len(ips) > 0 {
+		for _, ip := range ips {
+			add("https://" + net.JoinHostPort(ip, vosExternalPort))
+		}
+	}
 	if remoteDeviceID != "" {
 		for _, d := range remoteDomains {
-			origins = append(origins, "https://"+remoteDeviceID+"."+d)
+			add("https://" + remoteDeviceID + "." + d)
 		}
 	}
 	return strings.Join(origins, ",")

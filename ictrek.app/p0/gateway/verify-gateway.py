@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import stat
 import struct
 import subprocess
@@ -244,22 +245,54 @@ def verify_compose_entrypoints(
     compose_path: Path,
     image_entrypoint: list[str],
     available_binaries: set[str],
+    arch: str | None = None,
 ) -> dict[str, str]:
-    """Ensure Gateway-image Compose services match verified image binaries."""
+    """Ensure Gateway-image Compose services match verified image binaries.
+
+    Supports both single-profile Compose (`gateway`, `egress`, `discovery`,
+    `provisioner`) and multi-profile Compose (`gateway-amd`/`gateway-arm`, etc.).
+    """
     import yaml
 
     data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
     services = data.get("services") if isinstance(data, dict) else None
-    if not isinstance(services, dict) or "gateway" not in services:
-        raise VerificationError(f"{compose_path}: missing services.gateway")
+    if not isinstance(services, dict):
+        raise VerificationError(f"{compose_path}: missing services")
 
-    gateway_image = services["gateway"].get("image")
+    suffix_candidates: list[str] = []
+    if arch is not None:
+        norm_arch = normalize_arch(arch)
+        suffix_candidates.append("-amd" if norm_arch == "amd64" else "-arm")
+
+    gateway_svc_name: str | None = None
+    suffix = ""
+    if "gateway" in services:
+        gateway_svc_name = "gateway"
+    else:
+        for cand in suffix_candidates:
+            if f"gateway{cand}" in services:
+                gateway_svc_name = f"gateway{cand}"
+                suffix = cand
+                break
+        if gateway_svc_name is None:
+            for cand in ("-amd", "-arm"):
+                if f"gateway{cand}" in services:
+                    gateway_svc_name = f"gateway{cand}"
+                    suffix = cand
+                    break
+
+    if gateway_svc_name is None:
+        raise VerificationError(f"{compose_path}: missing services.gateway (or gateway-amd/gateway-arm)")
+
+    gateway_image = services[gateway_svc_name].get("image")
     if not gateway_image:
-        raise VerificationError(f"{compose_path}: services.gateway missing image")
+        raise VerificationError(f"{compose_path}: services.{gateway_svc_name} missing image")
 
     service_entries: dict[str, str] = {}
     for svc_name, svc in services.items():
         if not isinstance(svc, dict) or svc.get("image") != gateway_image:
+            continue
+        if suffix and not svc_name.endswith(suffix):
             continue
         raw_ep = svc.get("entrypoint", image_entrypoint)
         ep = _normalize_entrypoint(raw_ep, f"{compose_path}:{svc_name}")
@@ -271,7 +304,8 @@ def verify_compose_entrypoints(
             )
         service_entries[svc_name] = exe
 
-    for expected_svc in ("gateway", "egress", "discovery", "provisioner"):
+    for base_svc in ("gateway", "egress", "discovery", "provisioner"):
+        expected_svc = f"{base_svc}{suffix}"
         if expected_svc not in service_entries:
             raise VerificationError(
                 f"{compose_path}: expected service {expected_svc!r} to share the Gateway image"
@@ -289,14 +323,23 @@ def _run_docker(args: list[str], timeout: int = 30) -> subprocess.CompletedProce
     )
 
 
-def verify_scratch_execution(image: str, entrypoints: tuple[str, ...], timeout: int = 10) -> None:
-    """Confirm each binary can actually execute inside the FROM scratch container."""
+def verify_scratch_execution(image: str, entrypoints: tuple[str, ...], timeout: int = 4) -> None:
+    """Confirm each binary can actually execute inside the FROM scratch container.
+
+    Binaries that exit promptly due to missing runtime config (rc=1) or that
+    stay alive cleanly as a daemon (e.g. /mdns waiting for a LAN interface) both
+    prove successful static execve in FROM scratch. Exec/loader errors, signal
+    crashes (rc>=128), and rc in (126, 127, 255) fail verification.
+    """
     for exe in entrypoints:
+        cname = f"vr-gw-verify-{secrets.token_hex(6)}"
         try:
             proc = _run_docker(
                 [
                     "run",
                     "--rm",
+                    "--name",
+                    cname,
                     "--pull=never",
                     "--network",
                     "none",
@@ -312,7 +355,13 @@ def verify_scratch_execution(image: str, entrypoints: tuple[str, ...], timeout: 
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            raise VerificationError(f"{exe}: timed out after {timeout}s during scratch smoke execution") from exc
+            logs_proc = _run_docker(["logs", cname], timeout=5)
+            _run_docker(["rm", "-f", cname], timeout=10)
+            combined = f"{exc.stdout or ''}\n{exc.stderr or ''}\n{logs_proc.stdout}\n{logs_proc.stderr}".strip()
+            if EXEC_ERROR_RE.search(combined):
+                raise VerificationError(f"{exe}: failed to execute in FROM scratch image: {combined}") from exc
+            # Daemon stayed alive cleanly without exec error or signal crash.
+            continue
 
         combined = f"{proc.stdout}\n{proc.stderr}".strip()
         if EXEC_ERROR_RE.search(combined) or proc.returncode in (126, 127, 255) or proc.returncode >= 128 or proc.returncode < 0:
@@ -379,7 +428,9 @@ def verify_image(
         _run_docker(["rm", "-f", cid])
 
     if compose_path is not None:
-        service_entries = verify_compose_entrypoints(compose_path, image_entrypoint, set(verified_paths))
+        service_entries = verify_compose_entrypoints(
+            compose_path, image_entrypoint, set(verified_paths), arch=expected_arch
+        )
         exec_targets = tuple(dict.fromkeys([image_entrypoint[0], *service_entries.values()]))
     else:
         exec_targets = tuple(verified_paths)

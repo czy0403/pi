@@ -199,7 +199,44 @@ services:
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(vg.VerificationError, "entrypoint '/missing'"):
-                vg.verify_compose_entrypoints(compose, ["/gateway"], {"/gateway", "/mdns", "/egress", "/provisioner"})
+                vg.verify_compose_entrypoints(compose, ["/gateway"], {"/gateway", "/egress", "/mdns", "/provisioner"})
+
+    def test_multi_arch_compose_entrypoint_consistency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            compose = Path(tmp) / "docker-compose.yml"
+            compose.write_text(
+                """
+services:
+  gateway-amd:
+    image: vi-roam-gateway:amd
+  egress-amd:
+    image: vi-roam-gateway:amd
+    entrypoint: ["/egress"]
+  discovery-amd:
+    image: vi-roam-gateway:amd
+    entrypoint: ["/mdns"]
+  provisioner-amd:
+    image: vi-roam-gateway:amd
+    entrypoint: ["/provisioner"]
+  gateway-arm:
+    image: vi-roam-gateway:arm
+  egress-arm:
+    image: vi-roam-gateway:arm
+    entrypoint: ["/egress"]
+  discovery-arm:
+    image: vi-roam-gateway:arm
+    entrypoint: ["/mdns"]
+  provisioner-arm:
+    image: vi-roam-gateway:arm
+    entrypoint: ["/provisioner"]
+""",
+                encoding="utf-8",
+            )
+            bins = {"/gateway", "/mdns", "/egress", "/provisioner"}
+            res_amd = vg.verify_compose_entrypoints(compose, ["/gateway"], bins, arch="amd64")
+            self.assertEqual(res_amd["discovery-amd"], "/mdns")
+            res_arm = vg.verify_compose_entrypoints(compose, ["/gateway"], bins, arch="arm64")
+            self.assertEqual(res_arm["provisioner-arm"], "/provisioner")
 
     def test_non_executable_file_fails_on_posix(self) -> None:
         if os.name == "nt":

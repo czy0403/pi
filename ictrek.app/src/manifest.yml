@@ -3,8 +3,9 @@ name: {zh-CN: Vi Roam, en: Vi Roam, zh-TW: Vi Roam}
 description: {zh-CN: 个人编程工作台, en: Personal coding workspace, zh-TW: 個人程式設計工作台}
 author: ictrek
 category: [developer]
+icon: icon.png
 version: __APP_VERSION__
-arch: [arm64]
+arch: [amd64, arm64]
 permissions:
   defines:
     - code: com.ictrek.vi-roam:admin:manage
@@ -30,14 +31,38 @@ storage:
       mode: "0755"
 oauth2:
   client:
+    id: com.ictrek.vi-roam
+    redirect_uris:
+      - https://app.vos-platform.internal/callback
+    grant_types:
+      - authorization_code
+      - refresh_token
+    response_types:
+      - code
+    scopes:
+      - openid
+      - profile
+      - email
+    pkce_required: true
+    token_endpoint_auth_method: none
     access_token_ttl: 240
-    redirect_uris: ["https://__VOS_HOST__/app/com.ictrek.vi-roam/callback"]
+    refresh_token_ttl: 1209600
 require-profiles: true
 profiles:
+  - name: amd-cpu
+    title: {zh-CN: AMD64 CPU, en: AMD64 CPU, zh-TW: AMD64 CPU}
+    description: {zh-CN: AMD64 个人编程工作台, en: AMD64 personal coding workspaces, zh-TW: AMD64 個人程式設計工作台}
+    caps: {arch: amd64}
+    prefer-caps: {arch: amd64}
+    conflicts: [arm-cpu]
   - name: arm-cpu
     title: {zh-CN: ARM64 CPU, en: ARM64 CPU, zh-TW: ARM64 CPU}
-    description: {zh-CN: ARM64 个人工作台, en: ARM64 personal workspaces, zh-TW: ARM64 個人工作台}
+    description: {zh-CN: ARM64 个人编程工作台, en: ARM64 personal coding workspaces, zh-TW: ARM64 個人程式設計工作台}
     caps: {arch: arm64}
+    prefer-caps: {arch: arm64}
+    conflicts: [amd-cpu]
 projects:
-  - name: vi-roam-instance
-    title: {zh-CN: 个人工作台, en: Personal workspace, zh-TW: 個人工作台}
+  - name: vi-roam-instance-amd
+    title: {zh-CN: 个人工作台 (AMD64), en: Personal workspace (AMD64), zh-TW: 個人工作台 (AMD64)}
+  - name: vi-roam-instance-arm
+    title: {zh-CN: 个人工作台 (ARM64), en: Personal workspace (ARM64), zh-TW: 個人工作台 (ARM64)}

@@ -9,10 +9,11 @@ function resolveFramers(): string[] {
 		.split(",")
 		.map((s) => s.trim())
 		.filter((s) => /^https:\/\/[a-z0-9.-]+(?::\d{2,5})?$/i.test(s));
-	const platformHost = process.env.PLATFORM_HOST?.trim();
-	const primary = platformHost ? `https://${platformHost}` : "https://__VOS_HOST__";
 	const out = new Set<string>(fromCsv);
-	out.add(primary);
+	const platformHost = process.env.PLATFORM_HOST?.trim();
+	if (platformHost && /^[a-z0-9.-]+(?::\d{2,5})?$/i.test(platformHost)) {
+		out.add(`https://${platformHost}`);
+	}
 	return [...out];
 }
 

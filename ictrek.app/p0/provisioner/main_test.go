@@ -48,7 +48,7 @@ func TestProvisionerEnsureDeduplicatesConcurrentRequests(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode deploy: %v", err)
 			}
-			if body["app_id"] != appID || body["project_name"] != projectTemplate {
+			if body["app_id"] != appID || body["project_name"] != defaultProjectTemplate {
 				t.Errorf("unexpected deploy target: %+v", body)
 			}
 			deployCount.Add(1)
@@ -228,5 +228,20 @@ func TestProvisionerLimitsExtMountsAndExposed(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.instancesDir, "vr-0123456789abcdef01234567", "empty-ext")); err != nil {
 		t.Fatalf("empty-ext dir missing: %v", err)
+	}
+}
+
+func TestProjectTemplateSelection(t *testing.T) {
+	if got := resolveProjectTemplate(""); got != defaultProjectTemplate {
+		t.Fatalf("empty template: got %q want %q", got, defaultProjectTemplate)
+	}
+	if got := resolveProjectTemplate("vi-roam-instance-amd"); got != "vi-roam-instance-amd" {
+		t.Fatalf("valid amd template: got %q", got)
+	}
+	if got := resolveProjectTemplate("vi-roam-instance-arm"); got != "vi-roam-instance-arm" {
+		t.Fatalf("valid arm template: got %q", got)
+	}
+	if got := resolveProjectTemplate("../evil"); got != defaultProjectTemplate {
+		t.Fatalf("invalid template should fall back to default, got %q", got)
 	}
 }

@@ -44,7 +44,7 @@ var publicWorker []byte
 //go:embed fonts/NiphraSans-latin.woff2
 var niphraSans []byte
 
-var platform = "https://" + os.Getenv("PLATFORM_HOST")
+var platform = initPlatformFromEnv(os.Getenv("PLATFORM_HOST"))
 var host = os.Getenv("ROAM_HOST")
 var api = os.Getenv("VOS_API")
 var legacyBridgeDir = envOr("LEGACY_BRIDGE_DIR", "/bridge")
@@ -167,7 +167,7 @@ func modifyInstanceResponse(targetHost, externalHost, parentOrigin string) func(
 }
 
 func proxyFor(inst instanceRecord) *httputil.ReverseProxy {
-	return proxyForExternal(inst, inst.RoamHost, platform)
+	return proxyForExternal(inst, inst.RoamHost, defaultLANPlatformOrigin())
 }
 
 func proxyForExternal(inst instanceRecord, externalHost, parentOrigin string) *httputil.ReverseProxy {
@@ -522,7 +522,7 @@ func (l *lease) update(c credentials, now time.Time) {
 }
 
 func (s *registry) start(c credentials, sub string, inst instanceRecord) (string, string) {
-	return s.startWithOptions(c, sub, inst, inst.RoamHost, platform, false, "", "")
+	return s.startWithOptions(c, sub, inst, inst.RoamHost, defaultLANPlatformOrigin(), false, "", "")
 }
 
 func (s *registry) startForHost(c credentials, sub string, inst instanceRecord, activeHost, platformOrigin string) (string, string) {
@@ -530,7 +530,7 @@ func (s *registry) startForHost(c credentials, sub string, inst instanceRecord, 
 }
 
 func (s *registry) startCollab(c credentials, sub string, inst instanceRecord, collabID, role string) (string, string) {
-	return s.startWithOptions(c, sub, inst, inst.RoamHost, platform, true, collabID, role)
+	return s.startWithOptions(c, sub, inst, inst.RoamHost, defaultLANPlatformOrigin(), true, collabID, role)
 }
 
 func (s *registry) startCollabForHost(c credentials, sub string, inst instanceRecord, activeHost, platformOrigin, collabID, role string) (string, string) {
@@ -544,7 +544,7 @@ func (s *registry) startWithOptions(c credentials, sub string, inst instanceReco
 		activeHost = inst.RoamHost
 	}
 	if platformOrigin == "" {
-		platformOrigin = platform
+		platformOrigin = defaultLANPlatformOrigin()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &lease{
@@ -726,7 +726,11 @@ func portal(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vi Roam</title><h1>已连接工作台</h1><p>请关闭此标签页或切回原页面。系统会自动重新检测并继续授权。</p></html>`)
 	case "GET " + base + "standalone", "GET " + base + "callback":
-		http.Redirect(w, r, pctx.Origin+"/#/app/app-drawer/com.ictrek.vi-roam/workspace", http.StatusSeeOther)
+		target := "/#/app/app-drawer/com.ictrek.vi-roam/workspace"
+		if pctx.Origin != "" {
+			target = pctx.Origin + target
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 	case "GET " + base:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, strings.ReplaceAll(string(page), "__ROAM_HOST__", host))
@@ -893,9 +897,17 @@ func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
 		if handlePreviewHost(w, r) {
 			return
 		}
+		fallbackOrigin := defaultLANPlatformOrigin()
+		if refOrig := resolveLANOriginFromReferer(r); refOrig != "" {
+			fallbackOrigin = refOrig
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		// Limit framing even if an instance omits its own CSP. Keep upstream policies intact.
-		w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
+		if fallbackOrigin != "" {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors "+fallbackOrigin)
+		} else {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		}
 		rec, known := resolveInstanceByHost(r.Host)
 		if !known || r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, rec.dnsName()) {
 			w.WriteHeader(421)
@@ -903,11 +915,15 @@ func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
 		}
 		inst = rec
 		externalHost = rec.RoamHost
-		parentOrigin = platform
+		parentOrigin = fallbackOrigin
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+	if parentOrigin != "" {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+	} else {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	}
 	if r.URL.Path == "/_pilot/certificate" {
 		// Show return instructions without initiating a second login.
 		if r.Method != "GET" || r.Header.Get("Sec-Fetch-Dest") != "document" {
@@ -918,22 +934,44 @@ func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
 		return
 	}
 	if r.URL.Path == "/_pilot/reachable" {
-		if r.Method != "GET" || r.Header.Get("Origin") != parentOrigin {
+		origin := r.Header.Get("Origin")
+		allowedOrigin := parentOrigin
+		if !remoteMode {
+			lanOrig, ok := isAllowedLANPlatformOrigin(origin, "")
+			if r.Method != "GET" || !ok {
+				w.WriteHeader(403)
+				return
+			}
+			allowedOrigin = lanOrig
+			rememberLANPlatformOrigin(lanOrig)
+		} else if r.Method != "GET" || origin != parentOrigin {
 			w.WriteHeader(403)
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", parentOrigin)
+		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+		w.Header().Set("Vary", "Origin")
 		if remoteMode {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
 		}
 		w.WriteHeader(204)
 		return
 	}
 	if r.URL.Path == "/_pilot/start" {
-		if r.Method != "POST" || r.Header.Get("Origin") != parentOrigin {
+		origin := r.Header.Get("Origin")
+		if r.Method != "POST" {
 			w.WriteHeader(403)
 			return
+		}
+		if remoteMode {
+			if origin != parentOrigin {
+				w.WriteHeader(403)
+				return
+			}
+		} else {
+			if _, ok := isAllowedLANPlatformOrigin(origin, ""); !ok {
+				w.WriteHeader(403)
+				return
+			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		id := tickets.get(r.PostFormValue("ticket"), true)
@@ -946,6 +984,10 @@ func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
 			}
 		}
 		if l == nil || !strings.EqualFold(boundHost, externalHost) || l.instance.ComposeProject != inst.ComposeProject {
+			w.WriteHeader(403)
+			return
+		}
+		if l.platformOrigin != "" && origin != l.platformOrigin {
 			w.WriteHeader(403)
 			return
 		}
@@ -1090,11 +1132,15 @@ func serveWorkspace(w http.ResponseWriter, r *http.Request, remoteMode bool) {
 			}
 		}()
 	}
+	if l.platformOrigin != "" {
+		parentOrigin = l.platformOrigin
+	}
 	w.Header().Del("Content-Security-Policy")
 	proxyForExternal(inst, externalHost, parentOrigin).ServeHTTP(w, r)
 }
 
 func main() {
+	initRuntimeConfig()
 	stateDir := envOr("GATEWAY_STATE_DIR", "/state")
 	s, err := openStore(stateDir)
 	if err != nil {
@@ -1111,7 +1157,7 @@ func main() {
 	tlsMgr = tm
 
 	_, _ = store.pruneAuditLogs(time.Now().UTC(), auditRetentionDays)
-	gwSysLog.add("info", "gateway", "gateway started (host=%s)", host)
+	gwSysLog.add("info", "gateway", "gateway started (host=%s remote_device=%s)", host, remoteDeviceID)
 
 	go func() {
 		pruneTick := 0

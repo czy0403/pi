@@ -35,6 +35,47 @@ func public(ip netip.Addr) bool {
 var modes = map[string]int{"isolated": 1, "internal": 2, "internet": 3}
 var instanceDirPattern = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
 
+var (
+	hostLANIPsMu      sync.Mutex
+	hostLANIPsSet     map[string]bool
+	hostLANIPsChecked time.Time
+)
+
+func runtimeMetaDir() string {
+	if v := strings.TrimSpace(os.Getenv("RUNTIME_META_DIR")); v != "" {
+		return v
+	}
+	return "/meta"
+}
+
+func isHostSelfIP(host string) bool {
+	if host == "" {
+		return false
+	}
+	if lanIP := strings.TrimSpace(os.Getenv("LAN_IP")); lanIP != "" && host == lanIP {
+		return true
+	}
+	if gwIP := strings.TrimSpace(os.Getenv("VOS_HOST_GW_IP")); gwIP != "" && host == gwIP {
+		return true
+	}
+	hostLANIPsMu.Lock()
+	defer hostLANIPsMu.Unlock()
+	if time.Since(hostLANIPsChecked) >= 5*time.Second {
+		next := make(map[string]bool)
+		if raw, err := os.ReadFile(filepath.Join(runtimeMetaDir(), "host-lan-ips")); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				s := strings.TrimSpace(line)
+				if addr, err := netip.ParseAddr(s); err == nil && addr.Is4() && addr.IsPrivate() {
+					next[addr.String()] = true
+				}
+			}
+		}
+		hostLANIPsSet = next
+		hostLANIPsChecked = time.Now()
+	}
+	return hostLANIPsSet[host]
+}
+
 type trackedMeta struct {
 	level int
 	isSSH bool
@@ -144,7 +185,7 @@ func (p *instancePolicy) dial(ctx context.Context, addr string) (net.Conn, error
 	if strings.Contains(","+os.Getenv("INTERNAL_TARGETS")+",", ","+addr+",") && !strings.ContainsAny(addr, ",/ ") {
 		// Administrator supplies individual private IPv4 endpoints only.
 		ip, e := netip.ParseAddr(host)
-		if e != nil || !ip.Is4() || !ip.IsPrivate() || netip.MustParsePrefix("172.16.0.0/12").Contains(ip) || host == os.Getenv("LAN_IP") {
+		if e != nil || !ip.Is4() || !ip.IsPrivate() || netip.MustParsePrefix("172.16.0.0/12").Contains(ip) || isHostSelfIP(host) {
 			return nil, net.InvalidAddrError(addr)
 		}
 		level = 2

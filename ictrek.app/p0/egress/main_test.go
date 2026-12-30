@@ -4,7 +4,10 @@ import (
 	"net"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestPolicy(t *testing.T) {
@@ -124,5 +127,27 @@ func TestSSHRestrictionInSharedSession(t *testing.T) {
 	h(w, httptest.NewRequest("POST", "/allow", nil))
 	if w.Code != 200 || p.isSSHRestricted() {
 		t.Fatalf("allow failed: code=%d restricted=%v", w.Code, p.isSSHRestricted())
+	}
+}
+
+func TestInternalModeBlocksDynamicHostLANIP(t *testing.T) {
+	metaDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(metaDir, "host-lan-ips"), []byte("192.168.1.201\n10.0.2.15\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RUNTIME_META_DIR", metaDir)
+	t.Setenv("LAN_IP", "")
+	t.Setenv("INTERNAL_TARGETS", "192.168.1.201:1180,10.0.2.15:8080")
+
+	hostLANIPsMu.Lock()
+	hostLANIPsChecked = time.Time{}
+	hostLANIPsMu.Unlock()
+
+	p := newInstancePolicy(2, "")
+	if _, err := p.dial(t.Context(), "192.168.1.201:1180"); err == nil {
+		t.Fatal("host LAN IP 192.168.1.201 from runtime-meta should be blocked")
+	}
+	if _, err := p.dial(t.Context(), "10.0.2.15:8080"); err == nil {
+		t.Fatal("host LAN IP 10.0.2.15 from runtime-meta should be blocked")
 	}
 }

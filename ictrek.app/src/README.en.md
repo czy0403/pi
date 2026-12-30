@@ -1,3 +1,8 @@
 # Vi Roam __APP_VERSION__
 
-ARM64 single-user pilot. Provision the matching project first. Configure the isolated hostname and temporary certificate in a test browser. Authorize from Workspace and retry if declined. Keep the VOS workspace tab open for automatic renewal, including when using a separate window. HTTPS egress is enabled by default. Connect V-Scheduler from the toolbar or configure a personal endpoint in Global settings. Do not use production data or credentials.
+Multi-user isolated personal coding workspace for VOS, supporting AMD64 (`amd-cpu`) and ARM64 (`arm-cpu`) hosts.
+
+- **On-demand personal instances**: Sign in from Workspace with your VOS account to automatically provision an isolated container instance with persistent storage.
+- **Model integration**: Connect to the local V-Scheduler with one click from the toolbar, or configure OpenAI-compatible endpoints in Global settings.
+- **Network & collaboration boundaries**: Supports administrator-enforced internet, internal, or isolated egress limits, isolated dev-server previews, scoped external directory mounts, and role-based workspace collaboration.
+- **Administration**: Authorized VOS administrators can monitor instance health, resource limits, redacted logs, and audit history from Administration.

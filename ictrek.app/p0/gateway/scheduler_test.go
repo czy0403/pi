@@ -8,6 +8,9 @@ import (
 )
 
 func TestKeyRequestsRequirePortalLease(t *testing.T) {
+	origPlatform := platform
+	platform = "https://192.168.1.35:1180"
+	defer func() { platform = origPlatform }()
 	for _, tc := range []struct {
 		origin string
 		status int

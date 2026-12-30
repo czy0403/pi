@@ -673,7 +673,7 @@ func callProvisionerEnsureWithOpts(ctx context.Context, inst instanceRecord, red
 	payload := map[string]any{
 		"project":          inst.ComposeProject,
 		"roam_host":        inst.RoamHost,
-		"platform_host":    strings.TrimPrefix(platform, "https://"),
+		"platform_host":    strings.TrimPrefix(defaultLANPlatformOrigin(), "https://"),
 		"platform_origins": trustedPlatformOriginsCSV(),
 		"cpus":             cpus,
 		"mem_limit_mb":     memMB,

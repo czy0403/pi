@@ -203,6 +203,10 @@ func TestEndpointIsolationAndPersistentCA(t *testing.T) {
 		t.Fatalf("leaf cert did not verify under persistent CA: %v", err)
 	}
 
+	origPlatform := platform
+	platform = "https://192.168.1.35:1180"
+	defer func() { platform = origPlatform }()
+
 	for _, c := range []struct {
 		sni, origin string
 		code        int

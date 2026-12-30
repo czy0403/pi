@@ -1,0 +1,66 @@
+services:
+  roam:
+    image: ${INSTANCE_ARM_CPU_IMAGE}
+    pull_policy: missing
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    group_add:
+      - "${VOS_SHARE_PATH_GID:-65534}"
+    pids_limit: ${INSTANCE_PIDS_LIMIT:-256}
+    mem_limit: ${INSTANCE_MEM_LIMIT:-3072m}
+    cpus: ${INSTANCE_CPUS:-2}
+    environment:
+      ROAM_HOST: ${ROAM_HOST}
+      PLATFORM_HOST: ${PLATFORM_HOST:-}
+      PLATFORM_ORIGINS: ${PLATFORM_ORIGINS:-}
+      VI_ROAM_VERSION: __APP_VERSION__
+      EXT_RO_1_NAME: ${EXT_RO_1_NAME:-}
+      EXT_RO_2_NAME: ${EXT_RO_2_NAME:-}
+      EXT_RW_1_NAME: ${EXT_RW_1_NAME:-}
+      EXT_RW_2_NAME: ${EXT_RW_2_NAME:-}
+    volumes:
+      - type: bind
+        source: /var/run/vos/apps/com.ictrek.vi-roam
+        target: /var/run/vos/apps/com.ictrek.vi-roam
+        bind:
+          create_host_path: true
+      - home:/home/node
+      - type: bind
+        source: ${VOS_PROJECT_DATA_PATH}
+        target: /bridge
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXT_RO_1_SRC:-${VOS_PROJECT_DATA_PATH}/empty-ext}
+        target: /ext/ro-1
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXT_RO_2_SRC:-${VOS_PROJECT_DATA_PATH}/empty-ext}
+        target: /ext/ro-2
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXT_RW_1_SRC:-${VOS_PROJECT_DATA_PATH}/empty-ext}
+        target: /ext/rw-1
+        read_only: false
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXT_RW_2_SRC:-${VOS_PROJECT_DATA_PATH}/empty-ext}
+        target: /ext/rw-2
+        read_only: false
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:43127/"]
+      interval: 15s
+      start_period: 90s
+      timeout: 5s
+volumes:
+  home: {}

@@ -60,7 +60,7 @@ var previewSessions = &previewRegistry{
 var previewTickets = vault{items: make(map[string]grant)}
 
 func (r *previewRegistry) start(c credentials, info userInfoResult, pv previewRecord) (string, string) {
-	return r.startForHost(c, info, pv, pv.PreviewHost, platform)
+	return r.startForHost(c, info, pv, pv.PreviewHost, defaultLANPlatformOrigin())
 }
 
 func (r *previewRegistry) startForHost(c credentials, info userInfoResult, pv previewRecord, externalHost, platformOrigin string) (string, string) {
@@ -70,7 +70,7 @@ func (r *previewRegistry) startForHost(c credentials, info userInfoResult, pv pr
 		externalHost = pv.PreviewHost
 	}
 	if platformOrigin == "" {
-		platformOrigin = platform
+		platformOrigin = defaultLANPlatformOrigin()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ttl := time.Duration(c.Expires) * time.Second
@@ -478,14 +478,22 @@ func handlePreviewHost(w http.ResponseWriter, r *http.Request) bool {
 	if !strings.Contains(hostOnly, "-preview.local") && !strings.HasPrefix(hostOnly, "pv-") {
 		return false
 	}
+	fallbackOrigin := defaultLANPlatformOrigin()
+	if refOrig := resolveLANOriginFromReferer(r); refOrig != "" {
+		fallbackOrigin = refOrig
+	}
 	if r.TLS == nil || !store.hasPreviewDNS(r.TLS.ServerName) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "frame-ancestors "+platform)
+		if fallbackOrigin != "" {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors "+fallbackOrigin)
+		} else {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		}
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.WriteHeader(http.StatusMisdirectedRequest)
 		return true
 	}
-	servePreviewRequest(w, r, r.Host, platform, false)
+	servePreviewRequest(w, r, r.Host, fallbackOrigin, false)
 	return true
 }
 
@@ -500,23 +508,47 @@ func handleRemotePreviewHost(w http.ResponseWriter, r *http.Request, sub remoteS
 
 func servePreviewRequest(w http.ResponseWriter, r *http.Request, externalHost, parentOrigin string, remoteMode bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+	if parentOrigin != "" {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+parentOrigin)
+	} else {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path == "/_preview/reachable" {
-		if r.Method != http.MethodGet || r.Header.Get("Origin") != parentOrigin {
+		origin := r.Header.Get("Origin")
+		allowedOrigin := parentOrigin
+		if !remoteMode {
+			lanOrig, ok := isAllowedLANPlatformOrigin(origin, "")
+			if r.Method != http.MethodGet || !ok {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			allowedOrigin = lanOrig
+			rememberLANPlatformOrigin(lanOrig)
+		} else if r.Method != http.MethodGet || origin != parentOrigin {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", parentOrigin)
+		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+		w.Header().Set("Vary", "Origin")
 		if remoteMode {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.URL.Path == "/_preview/start" {
-		if r.Method != http.MethodPost || r.Header.Get("Origin") != parentOrigin {
+		origin := r.Header.Get("Origin")
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if remoteMode {
+			if origin != parentOrigin {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		} else if _, ok := isAllowedLANPlatformOrigin(origin, ""); !ok {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -524,6 +556,10 @@ func servePreviewRequest(w http.ResponseWriter, r *http.Request, externalHost, p
 		id := previewTickets.get(r.PostFormValue("ticket"), true)
 		l := previewSessions.current(id)
 		if l == nil || !strings.EqualFold(l.previewHost, externalHost) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if l.platformOrigin != "" && origin != l.platformOrigin {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -550,6 +586,9 @@ func servePreviewRequest(w http.ResponseWriter, r *http.Request, externalHost, p
 	if l == nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
+	}
+	if l.platformOrigin != "" {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+l.platformOrigin)
 	}
 	info, ok := authorizedFor(l.creds.Access, l.userSub)
 	if !ok {

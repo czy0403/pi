@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	appID           = "com.ictrek.vi-roam"
-	projectTemplate = "vi-roam-instance"
+	appID                  = "com.ictrek.vi-roam"
+	defaultProjectTemplate = "vi-roam-instance"
 )
 
 var (
 	projectPattern       = regexp.MustCompile(`^vr-[a-f0-9]{24}$`)
+	templateNamePattern  = regexp.MustCompile(`^[a-z0-9][-a-z0-9]*$`)
 	hostPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]:[0-9]{2,5}$`)
 	originItemPattern    = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]{0,120}[a-z0-9](:[0-9]{2,5})?$`)
 	mountNamePattern     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -55,25 +56,35 @@ func validPlatformOriginsCSV(raw string) bool {
 }
 
 type provisioner struct {
-	apiBase      string
-	tokenFile    string
-	instancesDir string
-	httpClient   *http.Client
-	pollWait     time.Duration
+	apiBase         string
+	tokenFile       string
+	instancesDir    string
+	projectTemplate string
+	httpClient      *http.Client
+	pollWait        time.Duration
 
 	mu    sync.Mutex
 	dirMu sync.Mutex
 	locks map[string]*sync.Mutex
 }
 
+func resolveProjectTemplate(raw string) string {
+	v := strings.TrimSpace(raw)
+	if templateNamePattern.MatchString(v) {
+		return v
+	}
+	return defaultProjectTemplate
+}
+
 func newProvisioner(apiBase, tokenFile string) *provisioner {
 	return &provisioner{
-		apiBase:      strings.TrimRight(apiBase, "/"),
-		tokenFile:    tokenFile,
-		instancesDir: os.Getenv("INSTANCES_DIR"),
-		httpClient:   &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		pollWait:     time.Second,
-		locks:        make(map[string]*sync.Mutex),
+		apiBase:         strings.TrimRight(apiBase, "/"),
+		tokenFile:       tokenFile,
+		instancesDir:    os.Getenv("INSTANCES_DIR"),
+		projectTemplate: resolveProjectTemplate(os.Getenv("PROJECT_TEMPLATE")),
+		httpClient:      &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		pollWait:        time.Second,
+		locks:           make(map[string]*sync.Mutex),
 	}
 }
 
@@ -581,7 +592,7 @@ func (p *provisioner) ensure(ctx context.Context, req ensureRequest) (bool, erro
 
 	env, code, err := p.callVOS(ctx, http.MethodPost, "/v1000/app/projects/deploy_async", map[string]any{
 		"app_id":               appID,
-		"project_name":         projectTemplate,
+		"project_name":         p.projectTemplate,
 		"compose_project_name": req.Project,
 		"env_vars":             envVars,
 		"health_timeout_secs":  180,
