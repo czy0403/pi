@@ -1,6 +1,20 @@
 # Vi Roam
 
-[本机 Docker](docs/development.md) · [设计规范](DESIGN.md) · [p0.13 实机结果](docs/p0-13-validation.md) · [预装工具](docs/tools.md) · [阶段目标](docs/delivery.md)
+**基于 Pi Roam 的个人 AI 编程工作台**。由 VIVIBIT 维护，计划作为免费可选应用在 VOS 商店提供。当前为内部候选，尚未正式上架。首版面向开发者与进阶用户，计划先支持可信局域网访问，公网远程访问延期。
+
+## 文档导航
+
+| 想了解什么 | 从这里开始 |
+|---|---|
+| 谁使用、首版交付什么 | [产品范围](docs/product.md) · [领域术语](docs/GLOSSARY.md) · [设备与浏览器](docs/hardware-compatibility.md) |
+| 现在做到了什么 | [能力与证据](docs/capabilities.md) · [AMD64 候选](docs/p4-2-validation.md) · [ARM64 候选](docs/p4-2-arm-validation.md) |
+| 如何设计与实现 | [架构](docs/architecture.md) · [决策](docs/adr/) · [设计规范](DESIGN.md) · [平台需求](docs/platform-requirements.md) |
+| 下一步做什么 | [交付计划](docs/delivery.md) · [工作索引](docs/tasks/README.md) · [验收用例](docs/testing.md) |
+| 如何维护和交付 | [开发联调](docs/development.md) · [预装工具](docs/tools.md) · [上游同步](docs/upstream-sync.md) · [合规](docs/compliance.md) · [发布](docs/release.md) |
+
+可信入口、安装后断网首次使用、主应用升级期间的任务保护仍需验证。下文为早期指定设备的试点操作，保留用于复查历史行为。证书、账号绑定、网络设置和窗口续期以对应候选为限，不作为客户安装指南。
+
+## 试点环境
 
 开发调试仍在 `ictrek.app/dev` 执行 `./dev start`，保留源码和完整开发依赖。VOS 个人实例使用[独立的运行镜像](docs/release.md#个人实例镜像)，从 Pi 仓库根目录构建，保留用户终端的预装工具。旧的 `vi-roam-base` 和由开发镜像派生的工具镜像不再适用。
 
@@ -22,7 +36,7 @@ apps/pi/ictrek.app/scripts/open-pilot.sh
 
 设备在局域网公布 m112-roam.local。脚本通过已信任的 SSH 连接读取设备和工作台证书的公钥指纹，启动临时 Chrome 配置，不设置域名映射或代理例外，不修改系统信任。测试浏览器仅用于本次联调，退出整个临时浏览器后删除临时配置。设备或 Gateway 重启后重新运行脚本。
 
-使用本次绑定的 VOS 管理员账号登录，选择「工作台 → 使用 VOS 继续」。确认授权后，Pi 默认在 VOS 内加载。首次连接失败时，可打开证书确认页核实设备身份，返回后自动重试。点击「退出工作台」可撤销嵌入会话。
+使用本次绑定的 VOS 管理员账号登录，选择「工作台 → 使用 VOS 继续」。确认授权后，Pi 默认在 VOS 内加载。遇到证书告警时停止访问并核对试点配置。点击「退出工作台」可撤销嵌入会话。
 
 从 p0.12 起，工作台跟随当前 VOS 账号自动续期。授权时的「90 天内不再询问」只影响平台是否显示确认弹窗。工作台不再每 15 分钟要求重新进入。
 
@@ -30,13 +44,13 @@ apps/pi/ictrek.app/scripts/open-pilot.sh
 
 退出 VOS、切换账号、关闭或刷新原入口页会结束该入口管理的会话。浏览器可能保留已失效的独立标签页。电脑休眠、浏览器冻结后台页面或网络中断也可能导致续期失败，恢复后请从 VOS 重新进入。详细行为见[会话管理](docs/workspace-session.md)。
 
-在 Chrome 默认存储分区下已验证两种模式的 Service Worker 注册与静态资源缓存。浏览器会保留页面外壳、插件脚本等前端资源。共享设备请使用上面的临时浏览器，结束测试时关闭整个临时浏览器。当前只绑定一个实例所有者，其他账号无法进入该实例。未验收完整离线使用或多个账号各自运行独立实例。不要存放生产数据或凭据。
+在 Chrome 默认存储分区下已验证两种模式的 Service Worker 注册与静态资源缓存。浏览器会保留页面外壳、插件脚本等前端资源。共享设备请使用上面的临时浏览器，结束测试时关闭整个临时浏览器。当前只绑定一个实例所有者，其他账号无法进入该实例。该试点未覆盖完整离线使用。后续多用户结果见 [p0.14 记录](docs/p0-14-validation.md)。不要存放生产数据或凭据。
 
 ## 使用模型
 
 从嵌入工作台顶栏打开 V-Scheduler。确认连接后为当前用户创建有效期 90 天的 Vi Roam 个人 Key，实例内的插件、命令可能读取它。续期会先创建新 Key 并完成同步，再撤销旧 Key。到期前 7 天进入时提示。可从顶栏撤销，或跳过授权继续使用文件和终端。
 
-进入 Coding → Settings → Global → V-Scheduler 查看状态、刷新目录或手动配置。使用本机调度器时地址留空。其他设备需填写 HTTPS 根地址和该设备的个人 Key。兼容端点选择 OpenAI compatible，填写 HTTPS 地址和单独授权的 Key，可选开启自动同步。两类连接各支持一条受管绑定。自动同步在进入工作台时和每 10 分钟执行。移除本地绑定不会撤销服务端 Key。
+进入 Coding → Settings → Global → V-Scheduler 查看状态、刷新目录或手动配置。使用本机调度器时地址留空。其他设备需填写 HTTPS 根地址和该设备的个人 Key。兼容端点选择 OpenAI compatible，填写 HTTPS 地址和单独授权的 Key，可选开启自动同步。兼容端点的多绑定支持见 [p0.13 补验](docs/p0-13-validation.md)。自动同步在进入工作台时和每 10 分钟执行。移除本地绑定不会撤销服务端 Key。
 
 在 Session defaults 选择模型并核对完整 ID。优先选择标有 Local 和 Tools 的模型，位置或能力未知时先确认服务来源。原生选择器可能按名称排序。模型测试会实际请求推理。选择模型后可输入 JSON 调整显示名称、上下文长度、输出限制、视觉、工具调用和推理设置，例如 `{"contextWindow":32768,"maxTokens":2048}`。保存 `{}` 恢复默认。参数覆盖无法为模型增加本身不具备的能力。
 

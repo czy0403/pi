@@ -1,6 +1,12 @@
 # Vi Roam 发布与升级
 
-已落地通用发布流水线脚本与工作流（`ictrek.app/scripts/build_images.sh`、`ictrek.app/scripts/feishu_release.py`、`ictrek.app/scripts/update_version.sh`、`.github/workflows/vos-release.yml` 及单测 `ictrek.app/scripts/test_release_pipeline.py`）。实际发布仍以 VAI 的 [应用发布规则](../../../README.md) 与当前授权范围为准。
+当前未正式上架。已有发布脚本与工作流（`ictrek.app/scripts/build_images.sh`、`ictrek.app/scripts/feishu_release.py`、`ictrek.app/scripts/update_version.sh`、`.github/workflows/vos-release.yml` 及单测 `ictrek.app/scripts/test_release_pipeline.py`）。实际发布仍以 VAI 的 [应用发布规则](../../../README.md) 与当前授权范围为准。
+
+## 首发前置条件
+
+- [VR-018](tasks/README.md) 完成同一候选的[验收](testing.md)，列明局域网、平台信任、离线和模型服务前提。核对双语商店资料、使用指南、对应语言的完整 VOS 外壳截图、支持范围与[合规证据](compliance.md)。
+- [当前工作流](../../.github/workflows/vos-release.yml) 引用 `ictrektech/V-Scheduler/.github/actions/request-vos`。VAI 的 `apps/templates/vos-release.yml` 已使用 `ictrektech/vos-actions/.github/actions/request-vos`、`vos-appstore` 环境与 `VOS_DISPATCH_TOKEN`。VR-017 需核对目标仓库、固定版本、输入、权限及集中发布端契约，验证前不能认定流程可用。
+- 正式版使用已提交源码。保留应用版本、上游版本、双方提交、各架构两类镜像的不可变引用与摘要、包校验值和关联验收记录。候选完成、创建 Release、请求集中发布和商店可安装分别记录。
 
 ## 候选验收
 
@@ -66,21 +72,21 @@ bash ictrek.app/scripts/build_images.sh --target arm --version 0.1.0 --push --fe
 
 ## 正式交付
 
-1. **版本与触发脚本**：版本源为 `ictrek.app/VERSION`（当前 `0.1.0`），触发标签前缀统一为 `vos-vi-roam-v`（与 VAI 发布模板对齐）。正式发版在本地干净分支执行 `bash ictrek.app/scripts/update_version.sh current`（首发 `0.1.0`）或 `patch|minor|major|<X.Y.Z>`；脚本检查本地与远端均不存在 `vos-vi-roam-v<version>` 和 `v<version>` 后，仅创建并推送 `vos-vi-roam-v<version>`。
-2. **GitHub Actions 流水线**：`.github/workflows/vos-release.yml` 监听 `vos-vi-roam-v*`，依次执行自测、写入只读 `$HOME/.feishu.components.json`、运行 `REQUIRE_DOCKER_CONFIG=1 bash ictrek.app/scripts/package.sh` 生成 `vi-roam_<version>_pull.tar`、生成含产品版本/上游 Pi Roam 版本/源码提交的 Release Notes 并通过 `gh api` 创建公开 `v<version>` 标签与 GitHub Release，最后调用固定提交的 `ictrektech/V-Scheduler/.github/actions/request-vos` 附加集中发布请求。
-3. **首次正式发布前待完成项（需外部权限或授权）**：
-   - 确认目标发布仓库（当前 `origin` 为个人仓库 `czy0403/pi.git`；正式发布需迁入 `ictrektech` 组织仓库并纳入 VAI `main` 的 `.gitmodules`）。
-   - 在目标发布仓库配置只读飞书 Secret：`FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`（无需任何商店凭据或 PAT）。
-   - 在 `x86_64` 与 `arm64` 构建机上使用已提交源码执行 `build_images.sh --push --feishu`，确认双架构镜像可拉取且飞书两页签均已登记最新不可变标签。
-   - 核对 `v0.1.0` 在目标仓库未被占用后触发 `vos-vi-roam-v0.1.0`，确认 GitHub Release 资产、集中发布器回下载与商店 `stable` 渠道版本。
-   - 正式版安装验证后，补齐中英文飞书用户使用指南及对应语言完整 VOS 外壳截图。
+以下描述当前脚本和待核对步骤。发布动作需单独授权，先完成上述前置条件。
+
+1. 确认正式组织仓库、应用 ID、VAI 清单收录、版本与标签可用性。按目标工作流配置只读发布表凭据及集中发布所需的受限权限。
+2. 核对已提交源码、双架构镜像可拉取、发布表记录和最终包引用一致。确认候选到正式版可顺序升级。
+3. 版本源为 [VERSION](../VERSION)，计划首发 `0.1.0`。现有 [update_version.sh](../scripts/update_version.sh) 支持 `current`、`patch`、`minor`、`major` 或指定版本。脚本检查本地和远端的触发标签与公开标签，仅创建并推送 `vos-vi-roam-v<version>` 触发标签。
+4. 当前工作流监听上述标签，执行自测和打包，生成 `vi-roam_<version>_pull.tar` 与发布说明，创建公开标签及 GitHub Release。集中发布步骤存在上述差异。正式执行后分别核对资产摘要、集中发布器读取结果和商店 stable 渠道实际安装版本。
 
 ## 已有实例
 
-升级主应用后检查每个子实例。新实例使用新版，空闲实例自动升级，忙碌实例待任务完成再升级。管理员可查看待升级实例和长期滞留提示。迁移不兼容时先确认可恢复备份及回退步骤。失败时保留原有数据和诊断信息，避免重复初始化。
+[主应用与个人实例升级](adr/0020-upgrade-safety.md)分开验收。先证明主应用升级不会中断任务或能可靠拦截，再验证上一版协议兼容、空闲自动升级、忙碌延迟及长期滞留提示。失败保留原有数据和诊断信息，避免重复初始化。数据库或依赖不兼容时先验证备份、恢复和回退步骤。
+
+不为未正式投入使用的候选域名、具名卷或数据库开发历史迁移。已有数据不得因此删除、覆盖或转让。正式基线前用两个连续版本验证完整升级与恢复。
 
 ## 标签兼容性
 
-[工作流模板](../../../templates/vos-release.yml)用 v 加应用版本创建公开 Release，[共享请求动作](../../../V-Scheduler/.github/actions/request-vos/action.yml)按同一格式验证。因此 `vos-vi-roam-v0.1.0` 只触发流水线，公开标签仍为 `v0.1.0`；流水线通过 `gh api` 创建公开标签，避免本地重复打标。上游仓库已存在 `v0.10.0`～`v0.19.2` 等标签，但 `v0.1.0` 尚未使用；正式发布前需在目标组织仓库再次核实标签归属与 `build-binaries.yml`/`ci.yml` 的触发范围。若历史标签指向不同提交，禁止移动或覆盖。
+`vos-vi-roam-v0.1.0` 只触发流水线，公开标签计划为 `v0.1.0`。核对目标组织仓库中上游标签、公开 Release 与 `build-binaries.yml`、`ci.yml` 的触发范围。禁止移动或覆盖历史标签。
 
 若计划的公开标签已被其他发布占用，选择未占用且符合 VOS 升级顺序的独立产品版本，同步更新包版本、触发标签和公开标签。保留所有历史标签及产物。
